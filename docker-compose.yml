@@ -1,0 +1,14 @@
+services:
+  dev:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # user: "tien0246"
+    volumes:
+      - type: bind
+        source: .
+        target: /ollmerge
+    stdin_open: true
+    tty: true
+    command: tail -f /dev/null

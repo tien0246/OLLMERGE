@@ -1,0 +1,1 @@
+assert_eq "$(count_merged_defs "$CASE_LL")" "0" "${CASE_NAME} dispatcher"

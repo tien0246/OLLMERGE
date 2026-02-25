@@ -1,0 +1,1 @@
+assert_eq "$(log_field_value "$CASE_LOG" split_count)" "0" "${CASE_NAME} split_count"

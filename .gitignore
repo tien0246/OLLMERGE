@@ -1,0 +1,29 @@
+# macOS and editor
+.DS_Store
+.vscode/
+.idea/
+
+# build and test outputs
+build/
+out/
+test/out/
+
+# binary and intermediate artifacts
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.obf
+*.orig
+*.ll
+*.bc
+
+# logs
+*.log
+OLLMERGE.log
+
+# local scratch
+test1/

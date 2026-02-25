@@ -1,0 +1,17 @@
+merge:
+  enabled: true
+  all_functions: false
+  use_annotations: false
+  whitelist:
+    - a
+    - b
+    - c
+    - main
+  blacklist:
+    - ping
+  min_functions: 2
+  max_functions: 0
+  split_before_merge: true
+  canonicalize_dispatcher: true
+  flatten_dispatcher: true
+  shape_dedup_all: true
