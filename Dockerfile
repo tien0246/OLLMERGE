@@ -12,6 +12,7 @@ RUN apt-get install -y --no-install-recommends perl
 RUN apt-get install -y --no-install-recommends pkg-config
 RUN apt-get install -y --no-install-recommends git
 RUN apt-get install -y --no-install-recommends wget
+RUN apt-get install -y --no-install-recommends unzip
 RUN apt-get install -y --no-install-recommends curl
 RUN apt-get install -y --no-install-recommends gnupg
 RUN apt-get install -y --no-install-recommends ca-certificates
@@ -38,7 +39,8 @@ RUN apt-get install -y --no-install-recommends llvm-19
 RUN apt-get install -y --no-install-recommends llvm-19-dev
 RUN apt-get install -y --no-install-recommends llvm-19-tools
 RUN apt-get install -y --no-install-recommends libclang-rt-19-dev
-RUN apt-get install -y --no-install-recommends clang-format
+RUN apt-get install -y --no-install-recommends clang-format-19
+RUN apt-get install -y --no-install-recommends shellcheck
 
 RUN ln -sf /usr/bin/clang-19 /usr/bin/clang
 RUN ln -sf /usr/bin/clang++-19 /usr/bin/clang++

@@ -15,7 +15,6 @@ public:
   using PassCreator = std::function<std::unique_ptr<ObfuscationPass>()>;
 
   static PassFactory &instance();
-
   void registerPass(const std::string &Name, PassCreator Creator);
   std::unique_ptr<ObfuscationPass> createPass(const std::string &Name) const;
 

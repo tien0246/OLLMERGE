@@ -31,8 +31,6 @@ llvm::Value *packToI64(llvm::Value *V, llvm::IRBuilder<> &B);
 
 llvm::Value *unpackFromI64(llvm::Value *V, llvm::Type *DstTy, llvm::IRBuilder<> &B);
 
-bool isEHInstruction(const llvm::Instruction &I);
-
 } // namespace ollmerge
 
 #endif // OLLMERGE_PASSES_MERGE_FUNCTION_UTILS_H

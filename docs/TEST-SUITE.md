@@ -1,149 +1,107 @@
 # Test Suite Guide
 
-This project uses a directory-based test suite.
+This repository uses directory-based tests for both Linux and Android.
 
-Each case is fully self-contained.
+## Entry Scripts
 
-## Entry Script
-
-Run all local cases:
+Linux:
 
 ```bash
-RUN_CURL_SMOKE=0 ./scripts/test.sh
+./scripts/build.sh
+./scripts/test.sh
 ```
 
-Run all local cases plus full curl regression:
+Android:
 
 ```bash
-RUN_CURL_SMOKE=1 ./scripts/test.sh
+./scripts/build_android.sh
+./scripts/test_android.sh
 ```
 
-## Case Layout
+## Linux Cases
 
-Each case directory under `test/cases/` must contain:
+Case root:
+
+- `test/linux/cases/`
+
+Each Linux case directory contains:
 
 1. `test.c`
 2. `config.yaml`
-3. `check.sh`
 
 Example:
 
 ```text
-test/cases/19_internal_call_rewrite/
+test/linux/cases/03_merge_wrapper_basic/
   test.c
   config.yaml
+```
+
+Per-case output:
+
+- `test/linux/out/<case_name>/`
+
+What `scripts/test.sh` checks per case:
+
+1. compile and run baseline binary
+2. compile and run obfuscated binary with plugin
+3. compare baseline and obfuscated output
+4. emit obfuscated LLVM IR (`*.obf.ll`)
+
+## Android Cases
+
+Case root:
+
+- `test/android/cases/`
+
+Each Android case directory contains:
+
+1. `native-lib.cpp`
+2. `check.sh`
+
+Example:
+
+```text
+test/android/cases/01_merge_basic/
+  native-lib.cpp
   check.sh
 ```
 
-Case index is tracked in:
+What `scripts/test_android.sh` does per case:
 
-- `test/spec.tsv`
+1. generate a minimal Android Gradle project under `test/android/.generated/<case_name>/`
+2. inject case `native-lib.cpp`
+3. build debug APK for `arm64-v8a`
+4. extract `libnative-lib.so`
+5. run case `check.sh` with case environment
+6. store outputs in `test/android/out/<case_name>/`
 
-## What `scripts/test.sh` validates per case
+## CTest Mapping
 
-For each case:
+CTest creates one test per Linux case and one test per Android case:
 
-1. copy `case/config.yaml` to `build/config.yaml`
-2. compile baseline binary from `test.c`
-3. compile obfuscated object with plugin
-4. link obfuscated binary with LLD shuffle flag
-5. run baseline and obfuscated binaries
-6. compare output byte-for-byte
-7. emit obfuscated LLVM IR (`*.obf.ll`)
-8. copy plugin log to case output directory
-9. source `check.sh` and run case-specific assertions
+- Linux: `ollmerge_test_linux_<case_name>`
+- Android: `ollmerge_test_android_<case_name>`
 
-Output path per case:
+Use labels to run one group:
 
-- `test/out/<case_name>/`
+- Linux group: `ctest --test-dir /ollmerge/build/ctest_linux -L linux --output-on-failure`
+- Android group: `ctest --test-dir /ollmerge/build/ctest_android -L android --output-on-failure`
 
-## Assertion API available in `check.sh`
+## Adding New Cases
 
-The script provides these helpers:
+Add Linux case:
 
-- `assert_eq actual expected msg`
-- `assert_ge actual expected msg`
-- `assert_gt actual expected msg`
-- `count_merged_defs ll_file`
-- `func_body_count_substr ll_file function token`
-- `merged_body_count_substr ll_file token`
-- `log_field_value log_file key`
-- `log_flatten_field_value log_file key`
+1. create `test/linux/cases/<name>/`
+2. add `test.c` and `config.yaml`
+3. run `./scripts/test.sh`
 
-Useful environment variables in `check.sh`:
+Add Android case:
 
-- `CASE_NAME`
-- `CASE_DIR`
-- `CASE_OUT`
-- `CASE_LL`
-- `CASE_LOG`
-- `CASE_BASE_OUT`
-- `CASE_OBF_OUT`
+1. create `test/android/cases/<name>/`
+2. add `native-lib.cpp` and `check.sh`
+3. run `./scripts/test_android.sh <name>`
 
-## Current Coverage Areas
+## Notes
 
-The current case set validates:
-
-1. pass enable/disable
-2. `min_functions` gate
-3. wrapper rewrite in merged functions
-4. whitelist only / blacklist precedence
-5. dispatcher sharding via `max_functions`
-6. split on/off behavior
-7. flatten on/off behavior
-8. dedup on/off behavior (call and arithmetic related)
-9. annotation-based selection on/off
-10. unsupported candidate categories (`vararg`, escaped function pointer, unsupported signatures)
-11. internal call rewrite to dispatcher recursion
-12. canonicalize on/off configuration signaling
-13. flatten default trap emission
-
-See `test/spec.tsv` for exact case names.
-
-## Adding a New Case
-
-1. Create directory:
-
-```text
-test/cases/<NN_name>/
-```
-
-2. Add `test.c` with deterministic output.
-
-3. Add `config.yaml` that isolates the feature you want to test.
-
-4. Add `check.sh` with strict IR/log assertions.
-
-5. Append one line in `test/spec.tsv`.
-
-6. Run:
-
-```bash
-RUN_CURL_SMOKE=0 ./scripts/test.sh
-```
-
-## Curl Full Regression
-
-When `RUN_CURL_SMOKE=1`, script additionally:
-
-1. builds obfuscated curl in `test/out/curl_obf_build`
-2. builds plain curl test harness in `test/out/curl_plain_test_build`
-3. runs curl official Perl test runner from harness with obfuscated `src/curl`
-
-This validates behavior at larger real-world scale, separate from focused unit-like case folders.
-
-## Troubleshooting
-
-### Case fails with runtime mismatch
-
-1. Compare `*.base.out` vs `*.obf.out` in case output folder.
-2. Check `*.log` for candidate selection and flatten stats.
-3. Reduce config to minimal repro and keep only relevant functions in `test.c`.
-
-### Case fails due to missing tool
-
-Required by script:
-
-- `clang-19`, `cmake`, `ninja`, `opt-19`, `ld.lld`
-
-Use project Docker image if host environment lacks these binaries.
+- Generated Android project files are intentionally not committed.

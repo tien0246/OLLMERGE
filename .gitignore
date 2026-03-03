@@ -6,7 +6,9 @@
 # build and test outputs
 build/
 out/
-test/out/
+test/android/.generated/
+test/android/.gradle/
+test/android/local.properties
 
 # binary and intermediate artifacts
 *.o
@@ -23,7 +25,7 @@ test/out/
 
 # logs
 *.log
-OLLMERGE.log
 
 # local scratch
-test1/
+.android/
+.gradle-user/

@@ -1,10 +1,12 @@
 # Configuration Guide
 
-Plugin always reads config from one path.
+Plugin reads config from a fixed path next to the plugin `.so`.
 
-- `build/config.yaml`
+- Linux plugin path: `build/linux/config.yaml`
+- Android plugin path: `build/android/config.yaml`
 
-`scripts/test.sh` will copy config from each test case folder into this path before compile.
+`scripts/test.sh` copies each Linux case config into `build/linux/config.yaml` before compile.
+`scripts/test_android.sh` uses `build/android/config.yaml` from the Android plugin output.
 
 ## Full config format
 
@@ -19,6 +21,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -49,6 +52,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -78,6 +82,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -107,6 +112,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -139,6 +145,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -171,6 +178,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -199,6 +207,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -228,6 +237,7 @@ merge:
   max_functions: 3
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -256,6 +266,7 @@ merge:
   max_functions: 0
   split_before_merge: false
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -284,6 +295,37 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: false
+  canonicalize_instcombine_max_insts: -1
+  flatten_dispatcher: true
+  shape_dedup_all: true
+```
+
+### `merge.canonicalize_instcombine_max_insts`
+
+Type: integer
+
+Default: -1
+
+Meaning:
+
+- value `< 0`: skip InstCombine
+- value `= 0`: run InstCombine with no instruction-count limit
+- value `> 0`: run InstCombine only when dispatcher instruction count is less than or equal to this limit
+
+Example set bounded InstCombine:
+
+```yaml
+merge:
+  enabled: true
+  all_functions: true
+  use_annotations: true
+  whitelist: []
+  blacklist: []
+  min_functions: 2
+  max_functions: 0
+  split_before_merge: true
+  canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: 4000
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -312,6 +354,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: false
   shape_dedup_all: true
 ```
@@ -342,6 +385,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: false
 ```
@@ -392,6 +436,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -412,6 +457,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -429,6 +475,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -446,6 +493,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: false
 ```
@@ -463,13 +511,14 @@ merge:
   max_functions: 0
   split_before_merge: false
   canonicalize_dispatcher: false
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: false
   shape_dedup_all: false
 ```
 
 ## Quick check list
 
-1. confirm active file is `build/config.yaml`
+1. confirm active file is `build/linux/config.yaml` or `build/android/config.yaml`
 2. read `OLLMERGE.log` line with `config_path` and `config_loaded`
 3. read `candidate_scan_done`
 4. read skip line when candidate count is not enough

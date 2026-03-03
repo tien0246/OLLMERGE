@@ -1,6 +1,6 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
 
-#include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
+#include "OLLMERGE/Core/IRUtils.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
@@ -10,8 +10,28 @@
 using namespace llvm;
 
 namespace ollmerge {
+namespace {
 
-static bool isSyntheticReg2MemInstruction(const Instruction &I) {
+unsigned getInstructionOrdinalInBlock(const Instruction &Target) {
+  const BasicBlock *Parent = Target.getParent();
+  if (Parent == nullptr) {
+    return 0;
+  }
+
+  unsigned Ordinal = 0;
+  for (const Instruction &I : *Parent) {
+    if (I.isDebugOrPseudoInst()) {
+      continue;
+    }
+    if (&I == &Target) {
+      return Ordinal;
+    }
+    ++Ordinal;
+  }
+  return Ordinal;
+}
+
+bool isSyntheticReg2MemInstruction(const Instruction &I) {
   const LoadInst *LI = dyn_cast<LoadInst>(&I);
   if (LI != nullptr) {
     const Value *Ptr = LI->getPointerOperand()->stripPointerCasts();
@@ -39,7 +59,11 @@ static bool isSyntheticReg2MemInstruction(const Instruction &I) {
   return false;
 }
 
-static Instruction *findSecondPayloadInstructionStrict(BasicBlock &BB) {
+Instruction *findNthPayloadInstruction(BasicBlock &BB, unsigned NthPayload, bool SkipSyntheticReg2Mem) {
+  if (NthPayload == 0) {
+    return nullptr;
+  }
+
   unsigned SeenPayload = 0;
   for (Instruction &I : BB) {
     if (I.isDebugOrPseudoInst()) {
@@ -51,13 +75,20 @@ static Instruction *findSecondPayloadInstructionStrict(BasicBlock &BB) {
     if (I.isTerminator()) {
       break;
     }
+    if (SkipSyntheticReg2Mem && isSyntheticReg2MemInstruction(I)) {
+      continue;
+    }
     ++SeenPayload;
-    if (SeenPayload >= 2) {
+    if (SeenPayload >= NthPayload) {
       return &I;
     }
   }
   return nullptr;
 }
+
+Instruction *findSecondPayloadInstructionStrict(BasicBlock &BB) { return findNthPayloadInstruction(BB, /*NthPayload=*/2, /*SkipSyntheticReg2Mem=*/false); }
+
+} // namespace
 
 void demoteAllPHIs(Function &F) {
   SmallVector<PHINode *, 64> PHIs;
@@ -152,6 +183,33 @@ std::string buildInstructionIdentityKey(const Instruction &I) {
     OS << "|";
     if (const Constant *C = dyn_cast<Constant>(Op)) {
       C->print(OS, false);
+      continue;
+    }
+
+    if (const Argument *Arg = dyn_cast<Argument>(Op)) {
+      OS << "arg#" << Arg->getArgNo() << ":";
+      Arg->getType()->print(OS);
+      continue;
+    }
+
+    if (const Instruction *OpInst = dyn_cast<Instruction>(Op)) {
+      if (OpInst->getParent() == I.getParent()) {
+        OS << "local%" << getInstructionOrdinalInBlock(*OpInst) << ":";
+        OpInst->getType()->print(OS);
+        continue;
+      }
+
+      const Function *ParentFunc = OpInst->getFunction();
+      if (ParentFunc != nullptr && OpInst->getParent() == &ParentFunc->getEntryBlock()) {
+        OS << "entry%" << getInstructionOrdinalInBlock(*OpInst) << ":";
+        OpInst->getType()->print(OS);
+        continue;
+      }
+    }
+
+    if (const Function *Fn = I.getFunction(); Fn != nullptr && Op->getType() != nullptr && Op->hasName()) {
+      OS << "named@" << Fn->getName() << "::" << Op->getName() << ":";
+      Op->getType()->print(OS);
     } else {
       OS << "v@" << static_cast<const void *>(Op) << ":";
       Op->getType()->print(OS);
@@ -238,54 +296,46 @@ unsigned hoistStaticAllocasToEntry(Function &F) {
   return static_cast<unsigned>(ToMove.size());
 }
 
-Instruction *findSecondSplitCandidate(BasicBlock &BB) {
-  unsigned SeenPayload = 0;
-  for (Instruction &I : BB) {
-    if (I.isDebugOrPseudoInst()) {
-      continue;
-    }
-    if (isa<PHINode>(I) || I.isEHPad() || isEHInstruction(I)) {
-      continue;
-    }
-    if (I.isTerminator()) {
-      break;
-    }
-    if (isSyntheticReg2MemInstruction(I)) {
-      continue;
-    }
-    ++SeenPayload;
-    if (SeenPayload >= 2) {
-      return &I;
-    }
-  }
-  return nullptr;
-}
+Instruction *findSecondSplitCandidate(BasicBlock &BB) { return findNthPayloadInstruction(BB, /*NthPayload=*/2, /*SkipSyntheticReg2Mem=*/true); }
 
 unsigned splitToSinglePayloadBlocks(Function &F) {
   if (F.empty()) {
     return 0;
   }
 
+  BasicBlock *Entry = &F.getEntryBlock();
   unsigned SplitCount = 0;
-  bool Progress = true;
-  while (Progress) {
-    Progress = false;
-    SmallVector<BasicBlock *, 128> Blocks;
-    for (BasicBlock &BB : F) {
-      Blocks.push_back(&BB);
+  DenseSet<BasicBlock *> Queued;
+  SmallVector<BasicBlock *, 128> Worklist;
+  for (BasicBlock &BB : F) {
+    if (&BB == Entry || BB.isEHPad()) {
+      continue;
+    }
+    Worklist.push_back(&BB);
+    Queued.insert(&BB);
+  }
+
+  while (!Worklist.empty()) {
+    BasicBlock *BB = Worklist.pop_back_val();
+    Queued.erase(BB);
+
+    if (BB == nullptr || BB->getParent() != &F || BB == Entry || BB->isEHPad()) {
+      continue;
     }
 
-    for (BasicBlock *BB : Blocks) {
-      if (BB == nullptr || BB == &F.getEntryBlock() || BB->isEHPad()) {
-        continue;
-      }
-      Instruction *SplitPoint = findSecondSplitCandidate(*BB);
-      if (SplitPoint == nullptr) {
-        continue;
-      }
-      BB->splitBasicBlock(SplitPoint, BB->getName() + ".i");
-      ++SplitCount;
-      Progress = true;
+    Instruction *SplitPoint = findSecondSplitCandidate(*BB);
+    if (SplitPoint == nullptr) {
+      continue;
+    }
+
+    BasicBlock *NewBB = BB->splitBasicBlock(SplitPoint, BB->getName() + ".i");
+    ++SplitCount;
+
+    if (Queued.insert(BB).second) {
+      Worklist.push_back(BB);
+    }
+    if (NewBB != nullptr && NewBB != Entry && !NewBB->isEHPad() && Queued.insert(NewBB).second) {
+      Worklist.push_back(NewBB);
     }
   }
 
@@ -305,12 +355,13 @@ unsigned splitDispatchCaseTargetsToSinglePayload(SwitchInst &DispatchSwitch) {
 
   unsigned SplitCount = 0;
   for (BasicBlock *Target : Targets) {
-    while (true) {
-      Instruction *SplitPoint = findSecondPayloadInstructionStrict(*Target);
+    BasicBlock *Current = Target;
+    while (Current != nullptr) {
+      Instruction *SplitPoint = findSecondPayloadInstructionStrict(*Current);
       if (SplitPoint == nullptr) {
         break;
       }
-      Target->splitBasicBlock(SplitPoint, Target->getName() + ".case");
+      Current = Current->splitBasicBlock(SplitPoint, Current->getName() + ".case");
       ++SplitCount;
     }
   }

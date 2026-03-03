@@ -16,7 +16,7 @@ High-level flow:
 
 1. Candidate selection through `MergeFunction` pass
 2. Optional pre-merge splitting with `split_before_merge`
-3. Dispatcher build through `__ollmerge_merged_0` per group
+3. Dispatcher build through `__ollmerge_merged_<group-index>` per group
 4. Wrapper rewrite where original functions call dispatcher with selector
 5. Optional dispatcher canonicalization with `canonicalize_dispatcher`
 6. Optional flatten to state-machine cases with `flatten_dispatcher`
@@ -43,7 +43,6 @@ Toolchain expected by scripts:
 - `cmake`
 - `ninja`
 - `git`
-- `perl` for curl full test
 
 Recommended: use Docker setup in this repository.
 
@@ -54,13 +53,17 @@ docker compose up -d dev
 docker compose exec dev bash
 cd /ollmerge
 ./scripts/build.sh
-RUN_CURL_SMOKE=0 ./scripts/test.sh
+./scripts/test.sh
+./scripts/build_android.sh
+./scripts/test_android.sh
 ```
 
-Build output:
+Build output paths:
 
-- Plugin: `build/libOLLMERGE.so`
-- Active config: `build/config.yaml`
+- Linux plugin: `build/linux/libOLLMERGE.so`
+- Linux config: `build/linux/config.yaml`
+- Android plugin: `build/android/libOLLMERGE.so`
+- Android config: `build/android/config.yaml`
 
 ## Build
 
@@ -73,8 +76,7 @@ Inside container or a host with the same toolchain:
 What it does:
 
 1. Configures and builds plugin via CMake/Ninja.
-2. Copies `config/config.yaml` to `build/config.yaml`.
-3. Ensures `test/curl` exists, uses submodule if available, otherwise clone.
+2. Copies `config/config.yaml` next to plugin output.
 
 ## Usage
 
@@ -83,7 +85,7 @@ What it does:
 Compile object with plugin and section isolation:
 
 ```bash
-clang-19 -O0 -fno-inline -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fpass-plugin=/ollmerge/build/libOLLMERGE.so -fbasic-block-sections=all -ffunction-sections -fdata-sections -c test/cases/03_merge_wrapper_basic/test.c -o out.o
+clang-19 -O0 -fno-inline -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fpass-plugin=/ollmerge/build/linux/libOLLMERGE.so -fbasic-block-sections=all -ffunction-sections -fdata-sections -c test/linux/cases/03_merge_wrapper_basic/test.c -o out.o
 ```
 
 Link with LLD and section shuffle:
@@ -102,9 +104,11 @@ Run:
 
 The plugin reads YAML from a fixed path near plugin `.so`:
 
-- `build/config.yaml`
+- `build/linux/config.yaml`
+- `build/android/config.yaml`
 
-`./scripts/test.sh` automatically copies each case config into this path before compiling that case.
+`./scripts/test.sh` automatically copies each case config into `build/linux/config.yaml` before compiling that case.
+`./scripts/test_android.sh` uses `build/android/config.yaml` from the Android plugin output.
 
 ## Configuration
 
@@ -121,6 +125,7 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
+  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -152,30 +157,27 @@ Notes:
 Primary suite:
 
 ```bash
-RUN_CURL_SMOKE=0 ./scripts/test.sh
+./scripts/test.sh
+./scripts/test_android.sh
 ```
 
-This runs all per-case tests in `test/cases/*` and checks:
+This runs:
 
-1. baseline vs obfuscated runtime output equality
-2. IR-level constraints via each case `check.sh`
-3. plugin log invariants from `OLLMERGE.log`
+1. Linux case suite in `test/linux/cases/*`
+2. Android case suite in `test/android/cases/*` (project is generated at runtime)
+3. APK native symbol check for `__ollmerge_merged_`
 
-Enable full curl regression:
+Run via CTest:
 
 ```bash
-RUN_CURL_SMOKE=1 ./scripts/test.sh
+cmake -S /ollmerge -B /ollmerge/build/ctest -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang-19 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-19 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19/lib/cmake/llvm
+ctest --test-dir /ollmerge/build/ctest -L linux --output-on-failure
+ctest --test-dir /ollmerge/build/ctest -L android --output-on-failure
 ```
 
-This additionally:
+Case suite source:
 
-1. builds obfuscated curl binary
-2. builds plain curl test harness
-3. runs curl official test runner with obfuscated `src/curl`
-
-Case suite specification:
-
-- `test/spec.tsv`
+- `test/linux/cases/`
 
 Case suite documentation:
 
@@ -183,27 +185,23 @@ Case suite documentation:
 
 ## Test Case Layout
 
-Each test case folder must contain:
+Linux case layout:
 
-- `test.c`
-- `config.yaml`
-- `check.sh`
+- `test/linux/cases/<case>/test.c`
+- `test/linux/cases/<case>/config.yaml`
 
-Example path:
+Android case layout:
 
-- `test/cases/19_internal_call_rewrite/`
-
-`check.sh` is sourced by `scripts/test.sh` and can use helper assertions/functions provided there.
+- `test/android/cases/<case>/native-lib.cpp`
+- `test/android/cases/<case>/check.sh`
+- generated Android project lives in `test/android/.generated/` (not committed)
 
 ## Logging
 
 Global plugin log:
 
 - `OLLMERGE.log`
-
-Per-case copied log:
-
-- `test/out/<case>/<case>.log`
+- `scripts/test.sh` truncates this file before each case, so after a full run it contains the latest case log
 
 Important log lines:
 
@@ -220,15 +218,15 @@ include/OLLMERGE/
   passes/MergeFunction/
 scripts/
   build.sh
+  build_android.sh
   test.sh
+  test_android.sh
 src/
   Core/
   passes/MergeFunction/
 test/
-  cases/
-  spec.tsv
-  curl/
-  out/
+  linux/cases/
+  android/cases/
 docs/
   CONFIGURATION.md
   TECHNICAL.md

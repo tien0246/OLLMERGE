@@ -51,14 +51,15 @@ Internal load path:
 
 1. `getPluginOptionsState` holds static state
 2. static state is created by `loadPluginOptions`
-3. `loadPluginOptions` resolves config path by `getDefaultConfigPath`
+3. `loadPluginOptions` resolves config path by `getConfigPathNextToSharedObject`
 4. YAML is mapped into `PluginOptions` and `MergeOptions`
 5. on read or parse error plugin keeps defaults and writes warning message into state
 
 Config path behavior:
 
 - default path is next to plugin shared object
-- expected runtime file is `build/config.yaml`
+- Linux runtime file is typically `build/linux/config.yaml`
+- Android runtime file is typically `build/android/config.yaml`
 
 Important detail:
 
@@ -184,6 +185,7 @@ Core structure:
 4. function body is cloned into merged function
 5. returns are normalized into one `ret` block by `PHI`
 6. invalid selector path calls trap intrinsic
+7. dispatcher symbol name is `__ollmerge_merged_<group-index>`
 
 Return normalization helper:
 
@@ -316,7 +318,10 @@ Function:
 Current behavior:
 
 1. run EarlyCSE pass
-2. skip InstCombine by design for stability and compile time control
+2. optional InstCombine is controlled by `canonicalize_instcombine_max_insts`:
+3. if value `< 0`, skip InstCombine
+4. if value `= 0`, always run InstCombine
+5. if value `> 0`, run InstCombine only when instruction count is less than or equal to the configured limit
 
 ## 13. Log checkpoints
 
@@ -395,8 +400,8 @@ LLD relocation fixup keeps jumps and calls correct after section reorder.
 
 ## 16. Debug workflow
 
-1. check active config in `build/config.yaml`
+1. check active config in `build/linux/config.yaml`
 2. run case through `scripts/test.sh`
-3. inspect `test/out/<case>/<case>.log`
+3. inspect `OLLMERGE.log`
 4. inspect `flatten_dedup_stats` counters
-5. inspect generated IR `test/out/<case>/<case>.obf.ll`
+5. inspect generated IR `test/linux/out/<case>/<case>.obf.ll`

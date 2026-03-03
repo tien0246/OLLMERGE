@@ -5,22 +5,62 @@
 #include <string>
 #include <utility>
 
+#include "OLLMERGE/Core/IRUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenDedup.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenRewrite.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
+#include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenValidation.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionOptions.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace llvm;
 
 namespace ollmerge {
+namespace {
+
+bool hasOnlyUnconditionalPredecessors(const BasicBlock &BB) {
+  if (pred_empty(&BB)) {
+    return false;
+  }
+  for (const BasicBlock *Pred : predecessors(&BB)) {
+    const BranchInst *Br = dyn_cast<BranchInst>(Pred->getTerminator());
+    if (Br == nullptr || !Br->isUnconditional() || Br->getSuccessor(0) != &BB) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isTrapDefaultBlock(const BasicBlock &BB) {
+  if (!isa<UnreachableInst>(BB.getTerminator())) {
+    return false;
+  }
+
+  bool SawTrap = false;
+  for (const Instruction &I : BB) {
+    if (I.isDebugOrPseudoInst() || I.isTerminator()) {
+      continue;
+    }
+    const IntrinsicInst *II = dyn_cast<IntrinsicInst>(&I);
+    if (II != nullptr && II->getIntrinsicID() == Intrinsic::trap) {
+      SawTrap = true;
+      continue;
+    }
+    return false;
+  }
+  return SawTrap;
+}
+
+} // namespace
 
 unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
   if (F.empty()) {
@@ -40,10 +80,23 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
 
   BasicBlock *Entry = &F.getEntryBlock();
   SmallVector<BasicBlock *, 256> CaseBlocks;
+  SmallVector<BasicBlock *, 8> TrapDefaultTargets;
+  unsigned PrunedTerminalCaseCount = 0;
+  unsigned PrunedTrapDefaultCaseCount = 0;
   for (BasicBlock &BB : F) {
-    if (&BB != Entry) {
-      CaseBlocks.push_back(&BB);
+    if (&BB == Entry) {
+      continue;
     }
+    if (isTrapDefaultBlock(BB)) {
+      TrapDefaultTargets.push_back(&BB);
+      ++PrunedTrapDefaultCaseCount;
+      continue;
+    }
+    if ((isa<ReturnInst>(BB.getTerminator()) || isa<UnreachableInst>(BB.getTerminator())) && hasOnlyUnconditionalPredecessors(BB)) {
+      ++PrunedTerminalCaseCount;
+      continue;
+    }
+    CaseBlocks.push_back(&BB);
   }
   if (CaseBlocks.empty()) {
     return 0;
@@ -255,10 +308,7 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
     DispatchSwitch->addCase(StateMap.lookup(BB), DispatchTarget);
   }
 
-  IRBuilder<> DefaultBuilder(DispatchDefaultBB);
-  Function *Trap = Intrinsic::getDeclaration(F.getParent(), Intrinsic::trap);
-  DefaultBuilder.CreateCall(Trap);
-  DefaultBuilder.CreateUnreachable();
+  emitTrapAndUnreachable(*DispatchDefaultBB);
 
   for (BasicBlock *BB : CaseBlocks) {
     BasicBlock *Rep = RepresentativeByBlock.lookup(BB);
@@ -278,17 +328,17 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
           return 0;
         }
         ++GroupedUncondRewriteCount;
-      } else if (!rewriteBlockToDispatcher(*BB, StateMap, StateSlot, DispatchBB)) {
+      } else if (!rewriteBlockToDispatcher(*BB, StateMap, StateSlot, DispatchBB, TrapDefaultTargets)) {
         return 0;
       }
       continue;
     }
 
-    if (!rewriteBlockToDispatcher(*BB, StateMap, StateSlot, DispatchBB)) {
+    if (!rewriteBlockToDispatcher(*BB, StateMap, StateSlot, DispatchBB, TrapDefaultTargets)) {
       return 0;
     }
   }
-  if (!rewriteBlockToDispatcher(*Entry, StateMap, StateSlot, DispatchBB)) {
+  if (!rewriteBlockToDispatcher(*Entry, StateMap, StateSlot, DispatchBB, TrapDefaultTargets)) {
     return 0;
   }
 
@@ -314,7 +364,7 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
 
   if (Log != nullptr) {
     *Log << "MergeFunction: flatten_dedup_stats"
-         << " merged_func=" << F.getName() << " input_cases=" << InputCaseCount << " pre_split=" << PreSplitCount << " post_split=" << PostSplitCount << " duplicate_cases=" << DuplicateBlocks.size() << " shape_dedup_all=" << (ShapeDedupAll ? "on" : "off") << " grouped_policy=side_effect_strict" << " uncond_bucket_candidates=" << UncondBucketCandidates << " uncond_merged_groups=" << UncondMergedGroupCount << " uncond_merged_members=" << UncondMergedMemberCount << " shape_bucket_candidates=" << ShapeBucketCandidates << " shape_merged_groups=" << ShapeMergedGroupCount << " shape_merged_reps=" << ShapeMergedRepresentativeCount << " rewrite_grouped_instruction=" << GroupedInstructionRewriteCount << " rewrite_grouped_uncond=" << GroupedUncondRewriteCount << " post_case_payload_dedup=" << PostCasePayloadDedupCount;
+         << " merged_func=" << F.getName() << " input_cases=" << InputCaseCount << " pre_split=" << PreSplitCount << " post_split=" << PostSplitCount << " duplicate_cases=" << DuplicateBlocks.size() << " pruned_terminal_cases=" << PrunedTerminalCaseCount << " pruned_trap_cases=" << PrunedTrapDefaultCaseCount << " shape_dedup_all=" << (ShapeDedupAll ? "on" : "off") << " grouped_policy=side_effect_strict" << " uncond_bucket_candidates=" << UncondBucketCandidates << " uncond_merged_groups=" << UncondMergedGroupCount << " uncond_merged_members=" << UncondMergedMemberCount << " shape_bucket_candidates=" << ShapeBucketCandidates << " shape_merged_groups=" << ShapeMergedGroupCount << " shape_merged_reps=" << ShapeMergedRepresentativeCount << " rewrite_grouped_instruction=" << GroupedInstructionRewriteCount << " rewrite_grouped_uncond=" << GroupedUncondRewriteCount << " post_case_payload_dedup=" << PostCasePayloadDedupCount;
     for (const std::pair<const std::string, unsigned> &KV : ShapeDedupSkipReasons) {
       *Log << " " << KV.first << "=" << KV.second;
     }

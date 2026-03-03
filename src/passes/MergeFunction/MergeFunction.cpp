@@ -11,7 +11,6 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlatten.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionOptions.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Module.h"
@@ -34,27 +33,23 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
   const unsigned MinFunctions = std::max(2U, Cfg.MinFunctions);
 
   raw_ostream &Log = ollmerge::Log::instance().stream();
-  Log << "MergeFunction: begin"
-      << " pid=" << getpid() << " module=" << M.getName() << " config_path=" << ConfigState.Path << "\n";
-  Log.flush();
+  logLine(Log) << "MergeFunction: begin"
+               << " pid=" << getpid() << " module=" << M.getName() << " config_path=" << ConfigState.Path;
 
   if (!Cfg.Enabled) {
-    Log << "MergeFunction: disabled config_path=" << ConfigState.Path << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: disabled config_path=" << ConfigState.Path;
     return PreservedAnalyses::all();
   }
 
   if (!ConfigState.Error.empty()) {
-    Log << "MergeFunction: config_warning path=" << ConfigState.Path << " message=\"" << ConfigState.Error << "\"\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: config_warning path=" << ConfigState.Path << " message=\"" << ConfigState.Error << "\"";
   }
 
   FunctionAnnotationMap AnnMap = collectAnnotations(M);
   const DataLayout &DL = M.getDataLayout();
 
   SmallVector<Function *, 32> Candidates;
-  DenseMap<Function *, GlobalValue::LinkageTypes> OriginalLinkage;
-  unsigned MaxArgs = 0;
+  unsigned CandidateMaxArgs = 0;
   for (Function &F : M) {
     if (isUnsupportedFunction(F)) {
       continue;
@@ -67,37 +62,31 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
     }
 
     Candidates.push_back(&F);
-    OriginalLinkage[&F] = F.getLinkage();
-    MaxArgs = std::max(MaxArgs, static_cast<unsigned>(F.arg_size()));
+    CandidateMaxArgs = std::max(CandidateMaxArgs, static_cast<unsigned>(F.arg_size()));
 
-    Log << "MergeFunction: candidate_selected"
-        << " func=" << F.getName() << " blocks=" << F.size() << " insts=" << countInstructions(F) << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: candidate_selected"
+                 << " func=" << F.getName() << " blocks=" << F.size() << " insts=" << countInstructions(F);
   }
 
-  Log << "MergeFunction: candidate_scan_done"
-      << " candidates=" << Candidates.size() << " max_args=" << MaxArgs << "\n";
-  Log.flush();
+  logLine(Log) << "MergeFunction: candidate_scan_done"
+               << " candidates=" << Candidates.size() << " max_args=" << CandidateMaxArgs;
 
   if (Candidates.size() < MinFunctions) {
-    Log << "MergeFunction: skipped reason=insufficient_candidates"
-        << " candidate_count=" << Candidates.size() << " min_functions=" << MinFunctions << " config_path=" << ConfigState.Path << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: skipped reason=insufficient_candidates"
+                 << " candidate_count=" << Candidates.size() << " min_functions=" << MinFunctions << " config_path=" << ConfigState.Path;
     return PreservedAnalyses::all();
   }
 
   std::size_t SplitCounter = 0;
   if (Cfg.SplitBeforeMerge) {
     for (Function *F : Candidates) {
-      Log << "MergeFunction: split_begin"
-          << " func=" << F->getName() << " blocks_before=" << F->size() << " insts_before=" << countInstructions(*F) << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: split_begin"
+                   << " func=" << F->getName() << " blocks_before=" << F->size() << " insts_before=" << countInstructions(*F);
 
       explodeToOneInstructionBlocks(*F, SplitCounter, &Log);
 
-      Log << "MergeFunction: split_end"
-          << " func=" << F->getName() << " blocks_after=" << F->size() << " insts_after=" << countInstructions(*F) << " total_splits=" << SplitCounter << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: split_end"
+                   << " func=" << F->getName() << " blocks_after=" << F->size() << " insts_after=" << countInstructions(*F) << " total_splits=" << SplitCounter;
     }
   }
 
@@ -109,79 +98,64 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
   for (unsigned GroupStart = 0; GroupStart < CandidateCount; GroupStart += MaxFunctionsPerDispatcher, ++DispatcherCount) {
     const unsigned GroupEnd = std::min(GroupStart + MaxFunctionsPerDispatcher, CandidateCount);
     ArrayRef<Function *> Group(&Candidates[GroupStart], GroupEnd - GroupStart);
+    unsigned GroupMaxArgs = 0;
+    for (Function *GroupedFunction : Group) {
+      GroupMaxArgs = std::max(GroupMaxArgs, static_cast<unsigned>(GroupedFunction->arg_size()));
+    }
 
-    Log << "MergeFunction: dispatcher_group_begin"
-        << " group=" << DispatcherCount << " start=" << GroupStart << " size=" << Group.size() << " max_functions=" << MaxFunctionsPerDispatcher << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: dispatcher_group_begin"
+                 << " group=" << DispatcherCount << " start=" << GroupStart << " size=" << Group.size() << " max_functions=" << MaxFunctionsPerDispatcher << " group_max_args=" << GroupMaxArgs;
 
-    Log << "MergeFunction: build_dispatcher_begin"
-        << " group=" << DispatcherCount << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: build_dispatcher_begin"
+                 << " group=" << DispatcherCount;
 
-    Function *Merged = buildMergedDispatcher(M, Group, MaxArgs, &Log);
+    Function *Merged = buildMergedDispatcher(M, Group, GroupMaxArgs, DispatcherCount, &Log);
 
-    Log << "MergeFunction: build_dispatcher_end"
-        << " group=" << DispatcherCount << " merged_func=" << Merged->getName() << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: build_dispatcher_end"
+                 << " group=" << DispatcherCount << " merged_func=" << Merged->getName();
 
-    Log << "MergeFunction: promote_alloca_begin merged_func=" << Merged->getName() << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: promote_alloca_begin merged_func=" << Merged->getName();
     promoteEntryAllocas(*Merged);
-    Log << "MergeFunction: promote_alloca_end merged_func=" << Merged->getName() << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: promote_alloca_end merged_func=" << Merged->getName();
 
     if (Cfg.CanonicalizeDispatcher) {
-      Log << "MergeFunction: canonicalize_begin merged_func=" << Merged->getName() << "\n";
-      Log.flush();
-      canonicalizeMergedDispatcher(*Merged, &Log);
-      Log << "MergeFunction: canonicalize_end merged_func=" << Merged->getName() << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: canonicalize_begin merged_func=" << Merged->getName();
+      canonicalizeMergedDispatcher(*Merged, Cfg.CanonicalizeInstCombineMaxInsts, &Log);
+      logLine(Log) << "MergeFunction: canonicalize_end merged_func=" << Merged->getName();
     }
 
     unsigned GroupDispatchCaseCount = 0;
     if (Cfg.FlattenDispatcher) {
-      Log << "MergeFunction: flatten_begin merged_func=" << Merged->getName() << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: flatten_begin merged_func=" << Merged->getName();
 
       GroupDispatchCaseCount = flattenDispatcherToInstructionCases(*Merged, &Log);
 
-      Log << "MergeFunction: flatten_end"
-          << " merged_func=" << Merged->getName() << " dispatcher_cases=" << GroupDispatchCaseCount << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: flatten_end"
+                   << " merged_func=" << Merged->getName() << " dispatcher_cases=" << GroupDispatchCaseCount;
 
       if (Cfg.CanonicalizeDispatcher) {
-        Log << "MergeFunction: post_flatten_canonicalize_skipped"
-            << " merged_func=" << Merged->getName() << " reason=stability\n";
-        Log.flush();
+        logLine(Log) << "MergeFunction: post_flatten_canonicalize_skipped"
+                     << " merged_func=" << Merged->getName() << " reason=stability";
       }
     }
     TotalDispatchCaseCount += GroupDispatchCaseCount;
 
-    Log << "MergeFunction: wrapper_rewrite_begin"
-        << " group=" << DispatcherCount << " count=" << Group.size() << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: wrapper_rewrite_begin"
+                 << " group=" << DispatcherCount << " count=" << Group.size();
 
     for (unsigned LocalIndex = 0; LocalIndex < Group.size(); ++LocalIndex) {
       Function *Target = Group[LocalIndex];
-      rewriteFunctionAsWrapper(*Target, *Merged, LocalIndex, MaxArgs);
+      rewriteFunctionAsWrapper(*Target, *Merged, LocalIndex, GroupMaxArgs);
 
-      DenseMap<Function *, GlobalValue::LinkageTypes>::iterator LinkIt = OriginalLinkage.find(Target);
-      if (LinkIt != OriginalLinkage.end()) {
-        Target->setLinkage(LinkIt->second);
-      }
-
-      Log << "MergeFunction: wrapper_rewrite_done"
-          << " group=" << DispatcherCount << " index=" << (GroupStart + LocalIndex) << " selector=" << LocalIndex << " func=" << Target->getName() << "\n";
-      Log.flush();
+      logLine(Log) << "MergeFunction: wrapper_rewrite_done"
+                   << " group=" << DispatcherCount << " index=" << (GroupStart + LocalIndex) << " selector=" << LocalIndex << " func=" << Target->getName();
     }
 
-    Log << "MergeFunction: dispatcher_group_end"
-        << " group=" << DispatcherCount << " size=" << Group.size() << " dispatcher_cases=" << GroupDispatchCaseCount << "\n";
-    Log.flush();
+    logLine(Log) << "MergeFunction: dispatcher_group_end"
+                 << " group=" << DispatcherCount << " size=" << Group.size() << " dispatcher_cases=" << GroupDispatchCaseCount;
   }
 
-  Log << "MergeFunction: dispatchers=" << DispatcherCount << " config_path=" << ConfigState.Path << " config_loaded=" << (ConfigState.LoadedFromDisk ? "1" : "0") << " functions_rewritten=" << Candidates.size() << " whitelist_count=" << Whitelist.size() << " blacklist_count=" << Blacklist.size() << " merge_all=" << (MergeAll ? "1" : "0") << " use_annotations=" << (UseAnnotations ? "1" : "0") << " split_before_merge=" << (Cfg.SplitBeforeMerge ? "on" : "off") << " max_functions=" << Cfg.MaxFunctions << " max_functions_effective=" << MaxFunctionsPerDispatcher << " split_count=" << SplitCounter << " deep_canonicalize=" << (Cfg.CanonicalizeDispatcher ? "on" : "off") << " flatten_dispatcher=" << (Cfg.FlattenDispatcher ? "on" : "off") << " shape_dedup_all=" << (Cfg.ShapeDedupAll ? "on" : "off") << " dispatcher_cases=" << TotalDispatchCaseCount << "\n";
-  Log.flush();
+  logLine(Log) << "MergeFunction: dispatchers=" << DispatcherCount << " config_path=" << ConfigState.Path << " config_loaded=" << (ConfigState.LoadedFromDisk ? "1" : "0") << " functions_rewritten=" << Candidates.size() << " whitelist_count=" << Whitelist.size() << " blacklist_count=" << Blacklist.size() << " merge_all=" << (MergeAll ? "1" : "0") << " use_annotations=" << (UseAnnotations ? "1" : "0") << " split_before_merge=" << (Cfg.SplitBeforeMerge ? "on" : "off") << " max_functions=" << Cfg.MaxFunctions << " max_functions_effective=" << MaxFunctionsPerDispatcher << " split_count=" << SplitCounter << " deep_canonicalize=" << (Cfg.CanonicalizeDispatcher ? "on" : "off") << " flatten_dispatcher=" << (Cfg.FlattenDispatcher ? "on" : "off") << " shape_dedup_all=" << (Cfg.ShapeDedupAll ? "on" : "off") << " dispatcher_cases=" << TotalDispatchCaseCount;
 
   return PreservedAnalyses::none();
 }

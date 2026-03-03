@@ -16,6 +16,7 @@ struct MergeOptions {
   unsigned MaxFunctions = 0;
   bool SplitBeforeMerge = true;
   bool CanonicalizeDispatcher = true;
+  int CanonicalizeInstCombineMaxInsts = -1;
   bool FlattenDispatcher = true;
   bool ShapeDedupAll = false;
 };

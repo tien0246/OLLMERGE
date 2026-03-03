@@ -1,7 +1,9 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionDispatcher.h"
 
 #include <chrono>
+#include <string>
 
+#include "OLLMERGE/Core/IRUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
 #include "llvm/ADT/DenseMap.h"
@@ -18,6 +20,7 @@
 #include "llvm/IR/Type.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -138,51 +141,20 @@ bool explodeToOneInstructionBlocks(Function &F, std::size_t &SplitCounter, raw_o
     return false;
   }
 
-  std::size_t StartSplitCounter = SplitCounter;
-  bool Changed = false;
-  bool Progress = true;
-  std::size_t Iteration = 0;
-  while (Progress) {
-    ++Iteration;
-    Progress = false;
-    SmallVector<BasicBlock *, 64> Blocks;
-    for (BasicBlock &BB : F) {
-      Blocks.push_back(&BB);
-    }
-
-    for (BasicBlock *BB : Blocks) {
-      if (BB == &F.getEntryBlock() || BB->isEHPad()) {
-        continue;
-      }
-
-      Instruction *SplitPoint = findSecondSplitCandidate(*BB);
-      if (SplitPoint == nullptr) {
-        continue;
-      }
-
-      BB->splitBasicBlock(SplitPoint, BB->getName() + ".i");
-      ++SplitCounter;
-      Changed = true;
-      Progress = true;
-    }
-
-    if (Log != nullptr && (Iteration % 256 == 0)) {
-      *Log << "MergeFunction: split_progress"
-           << " func=" << F.getName() << " iterations=" << Iteration << " local_splits=" << (SplitCounter - StartSplitCounter) << " total_splits=" << SplitCounter << "\n";
-      Log->flush();
-    }
-  }
+  const std::size_t StartSplitCounter = SplitCounter;
+  const unsigned LocalSplitCount = splitToSinglePayloadBlocks(F);
+  SplitCounter += LocalSplitCount;
 
   if (Log != nullptr) {
     *Log << "MergeFunction: split_done"
-         << " func=" << F.getName() << " iterations=" << Iteration << " local_splits=" << (SplitCounter - StartSplitCounter) << " total_splits=" << SplitCounter << "\n";
+         << " func=" << F.getName() << " local_splits=" << (SplitCounter - StartSplitCounter) << " total_splits=" << SplitCounter << "\n";
     Log->flush();
   }
 
-  return Changed;
+  return LocalSplitCount != 0;
 }
 
-Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned MaxArgs, raw_ostream *Log) {
+Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, raw_ostream *Log) {
   LLVMContext &Ctx = M.getContext();
   SmallVector<Type *, 16> ParamTypes;
   ParamTypes.push_back(Type::getInt32Ty(Ctx));
@@ -191,7 +163,8 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
   }
   FunctionType *MergedTy = FunctionType::get(Type::getInt64Ty(Ctx), ParamTypes, false);
 
-  Function *Merged = Function::Create(MergedTy, GlobalValue::InternalLinkage, "__ollmerge_merged_0", &M);
+  const std::string DispatcherName = "__ollmerge_merged_" + std::to_string(DispatcherIndex);
+  Function *Merged = Function::Create(MergedTy, GlobalValue::InternalLinkage, DispatcherName, &M);
   Merged->setCallingConv(CallingConv::C);
   Merged->addFnAttr(Attribute::NoInline);
 
@@ -211,10 +184,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
   IRBuilder<> EntryBuilder(EntryBB);
   SwitchInst *Switch = EntryBuilder.CreateSwitch(Selector, DefaultBB, static_cast<unsigned>(Group.size()));
 
-  IRBuilder<> DefaultBuilder(DefaultBB);
-  Function *Trap = Intrinsic::getDeclaration(&M, Intrinsic::trap);
-  DefaultBuilder.CreateCall(Trap);
-  DefaultBuilder.CreateUnreachable();
+  emitTrapAndUnreachable(*DefaultBB);
 
   IRBuilder<> RetBuilder(RetBB);
   PHINode *RetPhi = RetBuilder.CreatePHI(Type::getInt64Ty(Ctx), 8, "retv64");
@@ -234,9 +204,12 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
 
     SmallVector<AllocaInst *, 16> SourceEntryAllocas;
     for (Instruction &Inst : F->getEntryBlock()) {
+      if (Inst.isDebugOrPseudoInst()) {
+        continue;
+      }
       AllocaInst *AI = dyn_cast<AllocaInst>(&Inst);
-      if (AI == nullptr) {
-        break;
+      if (AI == nullptr || !AI->isStaticAlloca()) {
+        continue;
       }
       SourceEntryAllocas.push_back(AI);
     }
@@ -347,7 +320,7 @@ void promoteEntryAllocas(Function &F) {
   PromoteMemToReg(Allocas, DT, &AC);
 }
 
-void canonicalizeMergedDispatcher(Function &F, raw_ostream *Log) {
+void canonicalizeMergedDispatcher(Function &F, int InstCombineMaxInsts, raw_ostream *Log) {
   PassBuilder PB;
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
@@ -371,10 +344,29 @@ void canonicalizeMergedDispatcher(Function &F, raw_ostream *Log) {
   const std::size_t ElapsedMs = static_cast<std::size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(EarlyEnd - EarlyBegin).count());
   logCanonicalizeStage(Log, F, "EarlyCSE", "end", ElapsedMs);
 
-  // Exact bottleneck observed on real workloads (curl/progress.c):
-  // InstCombine on the merged mega-dispatcher can stall for very long.
-  // Keep canonicalization lightweight and deterministic here.
-  logCanonicalizeStage(Log, F, "InstCombine", "skipped", 0);
+  const unsigned InstCount = countInstructions(F);
+  const bool SkipByPolicy = InstCombineMaxInsts < 0;
+  const bool SkipBySize = InstCombineMaxInsts > 0 && InstCount > static_cast<unsigned>(InstCombineMaxInsts);
+  if (SkipByPolicy || SkipBySize) {
+    logCanonicalizeStage(Log, F, "InstCombine", "skipped", 0);
+    if (Log != nullptr) {
+      *Log << "MergeFunction: canonicalize_instcombine_limit"
+           << " func=" << F.getName() << " insts=" << InstCount << " max_insts=" << InstCombineMaxInsts << "\n";
+      Log->flush();
+    }
+    return;
+  }
+
+  logCanonicalizeStage(Log, F, "InstCombine", "begin", 0);
+  std::chrono::steady_clock::time_point CombineBegin = std::chrono::steady_clock::now();
+  {
+    FunctionPassManager CombineFPM;
+    CombineFPM.addPass(InstCombinePass());
+    CombineFPM.run(F, FAM);
+  }
+  std::chrono::steady_clock::time_point CombineEnd = std::chrono::steady_clock::now();
+  const std::size_t CombineElapsedMs = static_cast<std::size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(CombineEnd - CombineBegin).count());
+  logCanonicalizeStage(Log, F, "InstCombine", "end", CombineElapsedMs);
 }
 
 } // namespace ollmerge

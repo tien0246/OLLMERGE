@@ -1,5 +1,7 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
 
+#include "OLLMERGE/Core/IRUtils.h"
+#include "OLLMERGE/Core/StringUtils.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -9,21 +11,6 @@
 
 namespace ollmerge {
 namespace {
-
-std::vector<std::string> splitCSV(llvm::StringRef Text) {
-  std::vector<std::string> Out;
-  llvm::SmallVector<llvm::StringRef, 8> Tokens;
-  Text.split(Tokens, ',', -1, false);
-
-  for (llvm::StringRef Token : Tokens) {
-    llvm::StringRef Trimmed = Token.trim();
-    if (!Trimmed.empty()) {
-      Out.push_back(Trimmed.str());
-    }
-  }
-
-  return Out;
-}
 
 bool hasMergeAnnotation(const llvm::Function &F, const FunctionAnnotationMap &AnnMap) {
   FunctionAnnotationMap::const_iterator It = AnnMap.find(&F);
@@ -138,7 +125,7 @@ bool isUnsupportedFunction(const llvm::Function &F) {
     }
 
     for (const llvm::Instruction &I : BB) {
-      if (llvm::isa<llvm::InvokeInst>(I) || llvm::isa<llvm::CallBrInst>(I) || llvm::isa<llvm::LandingPadInst>(I) || llvm::isa<llvm::CatchPadInst>(I) || llvm::isa<llvm::CatchSwitchInst>(I) || llvm::isa<llvm::CleanupPadInst>(I) || llvm::isa<llvm::CleanupReturnInst>(I) || llvm::isa<llvm::CatchReturnInst>(I) || llvm::isa<llvm::ResumeInst>(I)) {
+      if (isEHInstruction(I)) {
         return true;
       }
 
@@ -300,7 +287,5 @@ llvm::Value *unpackFromI64(llvm::Value *V, llvm::Type *DstTy, llvm::IRBuilder<> 
 
   llvm_unreachable("unsupported type in unpackFromI64");
 }
-
-bool isEHInstruction(const llvm::Instruction &I) { return llvm::isa<llvm::LandingPadInst>(I) || llvm::isa<llvm::CatchPadInst>(I) || llvm::isa<llvm::CatchSwitchInst>(I) || llvm::isa<llvm::CleanupPadInst>(I) || llvm::isa<llvm::ResumeInst>(I) || llvm::isa<llvm::CatchReturnInst>(I) || llvm::isa<llvm::CleanupReturnInst>(I) || llvm::isa<llvm::InvokeInst>(I) || llvm::isa<llvm::CallBrInst>(I); }
 
 } // namespace ollmerge

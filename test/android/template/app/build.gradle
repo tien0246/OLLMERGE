@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.goldberg.googletest'
+    compileSdk 30
+    ndkVersion '__ANDROID_NDK_VERSION__'
+
+    defaultConfig {
+        applicationId 'com.goldberg.googletest'
+        minSdk 21
+        targetSdk 30
+        versionCode 1
+        versionName '1.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+                arguments '-DOLLMERGE_PLUGIN=__OLLMERGE_PLUGIN_SO__'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            keepDebugSymbols += ['**/arm64-v8a/*.so']
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.10.2'
+        }
+    }
+}

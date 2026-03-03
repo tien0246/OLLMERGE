@@ -12,13 +12,13 @@ namespace ollmerge {
 
 bool explodeToOneInstructionBlocks(llvm::Function &F, std::size_t &SplitCounter, llvm::raw_ostream *Log = nullptr);
 
-llvm::Function *buildMergedDispatcher(llvm::Module &M, llvm::ArrayRef<llvm::Function *> Group, unsigned MaxArgs, llvm::raw_ostream *Log = nullptr);
+llvm::Function *buildMergedDispatcher(llvm::Module &M, llvm::ArrayRef<llvm::Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, llvm::raw_ostream *Log = nullptr);
 
 void rewriteFunctionAsWrapper(llvm::Function &F, llvm::Function &Merged, unsigned SelectorIndex, unsigned MaxArgs);
 
 void promoteEntryAllocas(llvm::Function &F);
 
-void canonicalizeMergedDispatcher(llvm::Function &F, llvm::raw_ostream *Log = nullptr);
+void canonicalizeMergedDispatcher(llvm::Function &F, int InstCombineMaxInsts = -1, llvm::raw_ostream *Log = nullptr);
 
 } // namespace ollmerge
 

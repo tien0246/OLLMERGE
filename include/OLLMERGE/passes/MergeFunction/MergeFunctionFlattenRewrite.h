@@ -10,6 +10,7 @@
 namespace ollmerge {
 
 bool rewriteBlockToDispatcher(llvm::BasicBlock &BB, llvm::DenseMap<llvm::BasicBlock *, llvm::ConstantInt *> &StateMap, llvm::AllocaInst *StateSlot, llvm::BasicBlock *DispatchBB);
+bool rewriteBlockToDispatcher(llvm::BasicBlock &BB, llvm::DenseMap<llvm::BasicBlock *, llvm::ConstantInt *> &StateMap, llvm::AllocaInst *StateSlot, llvm::BasicBlock *DispatchBB, llvm::ArrayRef<llvm::BasicBlock *> TrapDefaultTargets);
 
 bool groupNeedsLocalDispatch(llvm::ArrayRef<llvm::BasicBlock *> Members, llvm::DenseMap<llvm::BasicBlock *, llvm::ConstantInt *> &StateMap);
 

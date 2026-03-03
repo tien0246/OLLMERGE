@@ -3,9 +3,9 @@
 #include <functional>
 #include <string>
 
+#include "OLLMERGE/Core/IRUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionOptions.h"
-#include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -138,94 +138,7 @@ std::string buildUncondBlockPayloadSignature(const BasicBlock &BB) {
   return std::string(OS.str());
 }
 
-bool isSafeIntrinsicForShapeDedup(const IntrinsicInst &II) {
-  if (II.getType()->isTokenTy()) {
-    return false;
-  }
-  return true;
-}
-
-bool isSafeCallForShapeDedup(const CallBase &CB) {
-  if (CB.isMustTailCall() || CB.isConvergent() || CB.hasFnAttr(Attribute::ReturnsTwice)) {
-    return false;
-  }
-  if (CB.isInlineAsm()) {
-    return false;
-  }
-
-  if (const IntrinsicInst *II = dyn_cast<IntrinsicInst>(&CB)) {
-    return isSafeIntrinsicForShapeDedup(*II);
-  }
-
-  return true;
-}
-
 } // namespace
-
-bool isPortableGroupedOperand(const Value *V, const Function &F) {
-  if (isPortablePhiOperand(V)) {
-    return true;
-  }
-  const Instruction *I = dyn_cast<Instruction>(V);
-  if (I == nullptr) {
-    return false;
-  }
-  return I->getParent() == &F.getEntryBlock();
-}
-
-bool isSafeInstructionForGroupedShapeDedup(const Instruction &I) {
-  if (I.isDebugOrPseudoInst() || I.isTerminator()) {
-    return false;
-  }
-  if (isa<AllocaInst>(I) || isa<PHINode>(I) || I.isEHPad() || isEHInstruction(I)) {
-    return false;
-  }
-  if (I.getType()->isTokenTy()) {
-    return false;
-  }
-  if (const CallBase *CB = dyn_cast<CallBase>(&I)) {
-    return isSafeCallForShapeDedup(*CB);
-  }
-  return true;
-}
-
-bool isSafePayloadForShapeDedup(const BasicBlock &BB, bool RequireEmptyPayload, const char **Reason) {
-  std::function<bool(const char *)> Reject = [&](const char *R) {
-    if (Reason != nullptr) {
-      *Reason = R;
-    }
-    return false;
-  };
-
-  const unsigned PayloadCount = countPayloadInstructions(BB);
-  if (RequireEmptyPayload && PayloadCount != 0) {
-    return Reject("payload_not_empty");
-  }
-  if (!RequireEmptyPayload && PayloadCount == 0) {
-    return Reject("payload_empty");
-  }
-  if (hasValuesUsedOutsideBlock(BB)) {
-    return Reject("value_used_outside");
-  }
-
-  for (const Instruction &I : BB) {
-    if (I.isDebugOrPseudoInst() || I.isTerminator()) {
-      continue;
-    }
-    if (isa<AllocaInst>(I) || isa<PHINode>(I) || isEHInstruction(I)) {
-      return Reject("unsupported_instruction");
-    }
-    if (const CallBase *CB = dyn_cast<CallBase>(&I)) {
-      if (!isSafeCallForShapeDedup(*CB)) {
-        return Reject("unsupported_call");
-      }
-    }
-  }
-  if (Reason != nullptr) {
-    *Reason = "ok";
-  }
-  return true;
-}
 
 std::string buildBlockShapeKey(const BasicBlock &BB, const char **SkipReason) {
   std::function<std::string(const char *)> Skip = [&](const char *Reason) {

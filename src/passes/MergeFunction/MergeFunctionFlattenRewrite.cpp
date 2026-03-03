@@ -5,42 +5,29 @@
 #include <string>
 #include <utility>
 
+#include "OLLMERGE/Core/IRUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenDedup.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
+#include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenValidation.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/Intrinsics.h"
 
 using namespace llvm;
 
 namespace ollmerge {
 namespace {
 
-bool mustKeepExactOperand(const Instruction &Inst, unsigned OpIndex) {
-  if (const CallBase *CB = dyn_cast<CallBase>(&Inst)) {
-    if (CB->isCallee(&CB->getOperandUse(OpIndex))) {
+bool isTrapDefaultTarget(BasicBlock *Succ, ArrayRef<BasicBlock *> TrapDefaultTargets) {
+  for (BasicBlock *TrapTarget : TrapDefaultTargets) {
+    if (TrapTarget == Succ) {
       return true;
     }
-
-    for (unsigned ArgNo = 0; ArgNo < CB->arg_size(); ++ArgNo) {
-      if (&CB->getArgOperandUse(ArgNo) != &CB->getOperandUse(OpIndex)) {
-        continue;
-      }
-      if (CB->paramHasAttr(ArgNo, Attribute::ImmArg)) {
-        return true;
-      }
-      break;
-    }
   }
-
-  if (isa<GetElementPtrInst>(Inst) && OpIndex > 0) {
-    return true;
-  }
-
   return false;
 }
 
@@ -69,9 +56,217 @@ bool retargetDispatchCases(SwitchInst &DispatchSwitch, ArrayRef<ConstantInt *> S
   return Patched == SrcStates.size();
 }
 
+struct LocalDispatchSetup {
+  AllocaInst *LocalStateSlot = nullptr;
+  SmallVector<ConstantInt *, 8> LocalStateIds;
+  SmallVector<BasicBlock *, 8> RouteEntryBBs;
+  BasicBlock *StateDispatchBB = nullptr;
+  BasicBlock *StateDefaultBB = nullptr;
+  SwitchInst *StateSwitch = nullptr;
+};
+
+bool setupLocalDispatchForRoutes(BasicBlock &Rep, ArrayRef<ConstantInt *> RouteStates, AllocaInst *StateSlot, BasicBlock *DispatchBB, SwitchInst &DispatchSwitch, StringRef Prefix, LocalDispatchSetup &Out) {
+  if (RouteStates.empty()) {
+    return false;
+  }
+
+  Function *Parent = Rep.getParent();
+  LLVMContext &Ctx = Rep.getContext();
+  Type *StateTy = StateSlot->getAllocatedType();
+  IntegerType *StateIntTy = dyn_cast<IntegerType>(StateTy);
+  if (StateIntTy == nullptr) {
+    return false;
+  }
+
+  Out.LocalStateSlot = createLocalStateSlot(*Parent, StateTy, Rep.getName() + "." + Prefix + ".local");
+  Out.LocalStateIds.clear();
+  Out.RouteEntryBBs.clear();
+  Out.LocalStateIds.reserve(RouteStates.size());
+  Out.RouteEntryBBs.reserve(RouteStates.size());
+
+  for (unsigned I = 0; I < RouteStates.size(); ++I) {
+    Out.LocalStateIds.push_back(ConstantInt::get(StateIntTy, static_cast<uint64_t>(I + 1)));
+    Out.RouteEntryBBs.push_back(BasicBlock::Create(Ctx, Rep.getName() + "." + Prefix + ".route.entry", Parent, DispatchBB));
+  }
+  if (!retargetDispatchCases(DispatchSwitch, RouteStates, Out.RouteEntryBBs)) {
+    return false;
+  }
+
+  Instruction *OldTerm = Rep.getTerminator();
+  IRBuilder<> EntryBuilder(OldTerm);
+  Out.StateDispatchBB = BasicBlock::Create(Ctx, Rep.getName() + "." + Prefix + ".dispatch", Parent, DispatchBB);
+  Out.StateDefaultBB = BasicBlock::Create(Ctx, Rep.getName() + "." + Prefix + ".default", Parent, DispatchBB);
+
+  EntryBuilder.CreateBr(Out.StateDispatchBB);
+  OldTerm->eraseFromParent();
+
+  for (unsigned I = 0; I < RouteStates.size(); ++I) {
+    IRBuilder<> RouteEntryBuilder(Out.RouteEntryBBs[I]);
+    RouteEntryBuilder.CreateStore(Out.LocalStateIds[I], Out.LocalStateSlot);
+    RouteEntryBuilder.CreateBr(Out.StateDispatchBB);
+  }
+
+  IRBuilder<> StateBuilder(Out.StateDispatchBB);
+  LoadInst *LocalState = StateBuilder.CreateLoad(StateTy, Out.LocalStateSlot, "state.local.in");
+  Out.StateSwitch = StateBuilder.CreateSwitch(LocalState, Out.StateDefaultBB, RouteStates.size());
+  return true;
+}
+
+struct GroupedRouteData {
+  ConstantInt *SrcState = nullptr;
+  ConstantInt *DstState = nullptr;
+  BasicBlock *Block = nullptr;
+  SmallVector<Instruction *, 16> Payload;
+  DenseMap<Instruction *, unsigned> PayloadIndex;
+};
+
+struct GroupedInstructionPlan {
+  SmallVector<Instruction *, 16> RepPayload;
+  DenseMap<Instruction *, unsigned> RepPayloadIndex;
+  SmallVector<GroupedRouteData, 8> Routes;
+};
+
+bool buildGroupedInstructionPlan(BasicBlock &Rep, ArrayRef<BasicBlock *> Members, DenseMap<BasicBlock *, ConstantInt *> &StateMap, GroupedInstructionPlan &Plan) {
+  Plan.RepPayload.clear();
+  Plan.RepPayloadIndex.clear();
+  Plan.Routes.clear();
+
+  if (Members.size() < 2) {
+    return false;
+  }
+
+  const char *RepUnsafeReason = nullptr;
+  if (!isSafePayloadForShapeDedup(Rep, /*RequireEmptyPayload=*/false, &RepUnsafeReason)) {
+    return false;
+  }
+
+  collectPayloadInstructions(Rep, Plan.RepPayload);
+  if (Plan.RepPayload.empty()) {
+    return false;
+  }
+
+  const std::string ShapeKey = buildBlockShapeKey(Rep);
+  if (ShapeKey.empty()) {
+    return false;
+  }
+
+  for (unsigned I = 0; I < Plan.RepPayload.size(); ++I) {
+    Plan.RepPayloadIndex[Plan.RepPayload[I]] = I;
+  }
+
+  Plan.Routes.reserve(Members.size());
+  for (BasicBlock *Member : Members) {
+    const char *MemberUnsafeReason = nullptr;
+    if (!isSafePayloadForShapeDedup(*Member, /*RequireEmptyPayload=*/false, &MemberUnsafeReason)) {
+      return false;
+    }
+
+    BranchInst *Br = dyn_cast<BranchInst>(Member->getTerminator());
+    if (Br == nullptr || !Br->isUnconditional()) {
+      return false;
+    }
+    if (buildBlockShapeKey(*Member) != ShapeKey) {
+      return false;
+    }
+
+    SmallVector<Instruction *, 16> RoutePayload;
+    collectPayloadInstructions(*Member, RoutePayload);
+    if (RoutePayload.size() != Plan.RepPayload.size()) {
+      return false;
+    }
+
+    DenseMap<BasicBlock *, ConstantInt *>::iterator SrcIt = StateMap.find(Member);
+    DenseMap<BasicBlock *, ConstantInt *>::iterator DstIt = StateMap.find(Br->getSuccessor(0));
+    if (SrcIt == StateMap.end() || DstIt == StateMap.end()) {
+      return false;
+    }
+
+    GroupedRouteData Route;
+    Route.SrcState = SrcIt->second;
+    Route.DstState = DstIt->second;
+    Route.Block = Member;
+    Route.Payload = std::move(RoutePayload);
+    for (unsigned I = 0; I < Route.Payload.size(); ++I) {
+      Route.PayloadIndex[Route.Payload[I]] = I;
+    }
+    Plan.Routes.push_back(std::move(Route));
+  }
+
+  DominatorTree DT(*Rep.getParent());
+  for (unsigned InstIndex = 0; InstIndex < Plan.RepPayload.size(); ++InstIndex) {
+    Instruction *RepInst = Plan.RepPayload[InstIndex];
+    if (!isSafeInstructionForGroupedShapeDedup(*RepInst)) {
+      return false;
+    }
+
+    SmallVector<Instruction *, 8> RouteInsts;
+    RouteInsts.reserve(Plan.Routes.size());
+    for (const GroupedRouteData &Route : Plan.Routes) {
+      Instruction *RouteInst = Route.Payload[InstIndex];
+      if (!isSafeInstructionForGroupedShapeDedup(*RouteInst)) {
+        return false;
+      }
+      RouteInsts.push_back(RouteInst);
+    }
+
+    for (unsigned OpIndex = 0; OpIndex < RepInst->getNumOperands(); ++OpIndex) {
+      Value *RepOp = RepInst->getOperand(OpIndex);
+      Type *ExpectedTy = RepOp->getType();
+      const Instruction *RepOpInst = dyn_cast<Instruction>(RepOp);
+      const bool KeepExact = shouldKeepExactGroupedOperand(*RepInst, OpIndex);
+      const bool RepOpIsInternal = RepOpInst != nullptr && RepOpInst->getParent() == &Rep && Plan.RepPayloadIndex.count(const_cast<Instruction *>(RepOpInst)) != 0;
+
+      for (unsigned RouteIndex = 0; RouteIndex < Plan.Routes.size(); ++RouteIndex) {
+        const GroupedRouteData &Route = Plan.Routes[RouteIndex];
+        Instruction *RouteInst = RouteInsts[RouteIndex];
+        Value *RouteOp = RouteInst->getOperand(OpIndex);
+        if (RouteOp->getType() != ExpectedTy) {
+          return false;
+        }
+
+        if (RepOpIsInternal) {
+          const unsigned DepIdx = Plan.RepPayloadIndex.lookup(const_cast<Instruction *>(RepOpInst));
+          if (DepIdx >= InstIndex) {
+            return false;
+          }
+          Instruction *RouteOpInst = dyn_cast<Instruction>(RouteOp);
+          if (RouteOpInst == nullptr || RouteOpInst->getParent() != Route.Block) {
+            return false;
+          }
+          if (Route.PayloadIndex.count(RouteOpInst) == 0 || Route.PayloadIndex.lookup(RouteOpInst) != DepIdx) {
+            return false;
+          }
+          continue;
+        }
+
+        if (KeepExact) {
+          if (RouteOp != RepOp) {
+            return false;
+          }
+          continue;
+        }
+
+        if (!RepOp->getType()->isFirstClassType()) {
+          if (RouteOp != RepOp) {
+            return false;
+          }
+          continue;
+        }
+        if (!isPortableGroupedOperand(RepOp, *Rep.getParent(), DT, Members) || !isPortableGroupedOperand(RouteOp, *Rep.getParent(), DT, Members)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
 } // namespace
 
-bool rewriteBlockToDispatcher(BasicBlock &BB, DenseMap<BasicBlock *, ConstantInt *> &StateMap, AllocaInst *StateSlot, BasicBlock *DispatchBB) {
+bool rewriteBlockToDispatcher(BasicBlock &BB, DenseMap<BasicBlock *, ConstantInt *> &StateMap, AllocaInst *StateSlot, BasicBlock *DispatchBB) { return rewriteBlockToDispatcher(BB, StateMap, StateSlot, DispatchBB, {}); }
+
+bool rewriteBlockToDispatcher(BasicBlock &BB, DenseMap<BasicBlock *, ConstantInt *> &StateMap, AllocaInst *StateSlot, BasicBlock *DispatchBB, ArrayRef<BasicBlock *> TrapDefaultTargets) {
   Instruction *Term = BB.getTerminator();
   if (isa<ReturnInst>(Term) || isa<UnreachableInst>(Term)) {
     return true;
@@ -79,30 +274,48 @@ bool rewriteBlockToDispatcher(BasicBlock &BB, DenseMap<BasicBlock *, ConstantInt
 
   IRBuilder<> B(Term);
   Value *NextState = nullptr;
+  IntegerType *StateTy = dyn_cast<IntegerType>(StateSlot->getAllocatedType());
+  if (StateTy == nullptr) {
+    return false;
+  }
+  auto ResolveState = [&](BasicBlock *Succ, Value *&OutState) -> bool {
+    if (getStateForSuccessor(Succ, StateMap, OutState)) {
+      return true;
+    }
+    if (isTrapDefaultTarget(Succ, TrapDefaultTargets)) {
+      OutState = ConstantInt::get(StateTy, 0);
+      return true;
+    }
+    return false;
+  };
 
   if (BranchInst *Br = dyn_cast<BranchInst>(Term)) {
     if (Br->isUnconditional()) {
-      if (!getStateForSuccessor(Br->getSuccessor(0), StateMap, NextState)) {
+      BasicBlock *Succ = Br->getSuccessor(0);
+      if (!ResolveState(Succ, NextState)) {
+        if (isa<ReturnInst>(Succ->getTerminator()) || isa<UnreachableInst>(Succ->getTerminator())) {
+          return true;
+        }
         return false;
       }
     } else {
       Value *TrueState = nullptr;
       Value *FalseState = nullptr;
-      if (!getStateForSuccessor(Br->getSuccessor(0), StateMap, TrueState)) {
+      if (!ResolveState(Br->getSuccessor(0), TrueState)) {
         return false;
       }
-      if (!getStateForSuccessor(Br->getSuccessor(1), StateMap, FalseState)) {
+      if (!ResolveState(Br->getSuccessor(1), FalseState)) {
         return false;
       }
       NextState = B.CreateSelect(Br->getCondition(), TrueState, FalseState);
     }
   } else if (SwitchInst *SI = dyn_cast<SwitchInst>(Term)) {
-    if (!getStateForSuccessor(SI->getDefaultDest(), StateMap, NextState)) {
+    if (!ResolveState(SI->getDefaultDest(), NextState)) {
       return false;
     }
     for (SwitchInst::CaseHandle Case : SI->cases()) {
       Value *CaseState = nullptr;
-      if (!getStateForSuccessor(Case.getCaseSuccessor(), StateMap, CaseState)) {
+      if (!ResolveState(Case.getCaseSuccessor(), CaseState)) {
         return false;
       }
       Value *IsMatch = B.CreateICmpEQ(SI->getCondition(), Case.getCaseValue());
@@ -167,347 +380,61 @@ bool rewriteGroupedUncondBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicBlock 
     Routes.emplace_back(SrcIt->second, DstIt->second);
   }
 
-  LLVMContext &Ctx = Rep.getContext();
-  Function *Parent = Rep.getParent();
-  Type *StateTy = StateSlot->getAllocatedType();
-  IntegerType *StateIntTy = dyn_cast<IntegerType>(StateTy);
-  if (StateIntTy == nullptr) {
-    return false;
-  }
-
-  AllocaInst *LocalStateSlot = createLocalStateSlot(*Parent, StateTy, Rep.getName() + ".state.local");
   SmallVector<ConstantInt *, 8> RouteStates;
-  SmallVector<ConstantInt *, 8> LocalStateIds;
-  SmallVector<BasicBlock *, 8> RouteEntryBBs;
   RouteStates.reserve(Routes.size());
-  LocalStateIds.reserve(Routes.size());
-  RouteEntryBBs.reserve(Routes.size());
   for (unsigned I = 0; I < Routes.size(); ++I) {
     RouteStates.push_back(Routes[I].first);
-    LocalStateIds.push_back(ConstantInt::get(StateIntTy, static_cast<uint64_t>(I + 1)));
-    RouteEntryBBs.push_back(BasicBlock::Create(Ctx, Rep.getName() + ".state.route.entry", Parent, DispatchBB));
   }
-  if (!retargetDispatchCases(DispatchSwitch, RouteStates, RouteEntryBBs)) {
+
+  LocalDispatchSetup Routing;
+  if (!setupLocalDispatchForRoutes(Rep, RouteStates, StateSlot, DispatchBB, DispatchSwitch, "state", Routing)) {
     return false;
   }
 
-  Instruction *OldTerm = Rep.getTerminator();
-  IRBuilder<> B(OldTerm);
-
-  BasicBlock *StateDispatchBB = BasicBlock::Create(Ctx, Rep.getName() + ".state.dispatch", Parent, DispatchBB);
-  BasicBlock *StateDefaultBB = BasicBlock::Create(Ctx, Rep.getName() + ".state.default", Parent, DispatchBB);
-
-  B.CreateBr(StateDispatchBB);
-  OldTerm->eraseFromParent();
-
-  for (unsigned I = 0; I < Routes.size(); ++I) {
-    IRBuilder<> RouteEntryBuilder(RouteEntryBBs[I]);
-    RouteEntryBuilder.CreateStore(LocalStateIds[I], LocalStateSlot);
-    RouteEntryBuilder.CreateBr(StateDispatchBB);
-  }
-
-  IRBuilder<> StateBuilder(StateDispatchBB);
-  LoadInst *LocalState = StateBuilder.CreateLoad(StateTy, LocalStateSlot, "state.local.in");
-  SwitchInst *StateSwitch = StateBuilder.CreateSwitch(LocalState, StateDefaultBB, Routes.size());
+  LLVMContext &Ctx = Rep.getContext();
+  Function *Parent = Rep.getParent();
   for (unsigned I = 0; I < Routes.size(); ++I) {
     BasicBlock *StoreBB = BasicBlock::Create(Ctx, Rep.getName() + ".state.case", Parent, DispatchBB);
     IRBuilder<> StoreBuilder(StoreBB);
     StoreBuilder.CreateStore(Routes[I].second, StateSlot);
     StoreBuilder.CreateBr(DispatchBB);
-    StateSwitch->addCase(LocalStateIds[I], StoreBB);
+    Routing.StateSwitch->addCase(Routing.LocalStateIds[I], StoreBB);
   }
 
-  IRBuilder<> DefaultBuilder(StateDefaultBB);
-  Function *Trap = Intrinsic::getDeclaration(Parent->getParent(), Intrinsic::trap);
-  DefaultBuilder.CreateCall(Trap);
-  DefaultBuilder.CreateUnreachable();
+  emitTrapAndUnreachable(*Routing.StateDefaultBB);
 
   return true;
 }
 
 bool canRewriteGroupedInstructionBlock(BasicBlock &Rep, ArrayRef<BasicBlock *> Members, DenseMap<BasicBlock *, ConstantInt *> &StateMap) {
-  if (Members.size() < 2) {
-    return false;
-  }
-
-  const char *RepUnsafeReason = nullptr;
-  if (!isSafePayloadForShapeDedup(Rep, /*RequireEmptyPayload=*/false, &RepUnsafeReason)) {
-    return false;
-  }
-
-  SmallVector<const Instruction *, 16> RepPayload;
-  collectPayloadInstructions(Rep, RepPayload);
-  if (RepPayload.empty()) {
-    return false;
-  }
-
-  const std::string ShapeKey = buildBlockShapeKey(Rep);
-  if (ShapeKey.empty()) {
-    return false;
-  }
-
-  struct RouteInstRef {
-    const BasicBlock *Block = nullptr;
-    SmallVector<const Instruction *, 16> Payload;
-    DenseMap<const Instruction *, unsigned> PayloadIndex;
-  };
-
-  DenseMap<const Instruction *, unsigned> RepPayloadIndex;
-  for (unsigned I = 0; I < RepPayload.size(); ++I) {
-    RepPayloadIndex[RepPayload[I]] = I;
-  }
-
-  SmallVector<RouteInstRef, 8> Routes;
-  Routes.reserve(Members.size());
-  for (BasicBlock *Member : Members) {
-    const char *MemberUnsafeReason = nullptr;
-    if (!isSafePayloadForShapeDedup(*Member, /*RequireEmptyPayload=*/false, &MemberUnsafeReason)) {
-      return false;
-    }
-
-    BranchInst *Br = dyn_cast<BranchInst>(Member->getTerminator());
-    if (Br == nullptr || !Br->isUnconditional()) {
-      return false;
-    }
-    if (buildBlockShapeKey(*Member) != ShapeKey) {
-      return false;
-    }
-
-    SmallVector<const Instruction *, 16> RoutePayload;
-    collectPayloadInstructions(*Member, RoutePayload);
-    if (RoutePayload.size() != RepPayload.size()) {
-      return false;
-    }
-
-    DenseMap<BasicBlock *, ConstantInt *>::iterator SrcIt = StateMap.find(Member);
-    DenseMap<BasicBlock *, ConstantInt *>::iterator DstIt = StateMap.find(Br->getSuccessor(0));
-    if (SrcIt == StateMap.end() || DstIt == StateMap.end()) {
-      return false;
-    }
-
-    RouteInstRef Route;
-    Route.Block = Member;
-    Route.Payload = std::move(RoutePayload);
-    for (unsigned I = 0; I < Route.Payload.size(); ++I) {
-      Route.PayloadIndex[Route.Payload[I]] = I;
-    }
-    Routes.push_back(std::move(Route));
-  }
-
-  for (unsigned InstIndex = 0; InstIndex < RepPayload.size(); ++InstIndex) {
-    const Instruction *RepInst = RepPayload[InstIndex];
-    if (!isSafeInstructionForGroupedShapeDedup(*RepInst)) {
-      return false;
-    }
-
-    for (unsigned OpIndex = 0; OpIndex < RepInst->getNumOperands(); ++OpIndex) {
-      Value *RepOp = RepInst->getOperand(OpIndex);
-      Type *ExpectedTy = RepOp->getType();
-      const Instruction *RepOpInst = dyn_cast<Instruction>(RepOp);
-      const bool KeepExact = mustKeepExactOperand(*RepInst, OpIndex);
-      const bool RepOpIsInternal = RepOpInst != nullptr && RepOpInst->getParent() == &Rep && RepPayloadIndex.count(RepOpInst) != 0;
-
-      for (const RouteInstRef &Route : Routes) {
-        const Instruction *RouteInst = Route.Payload[InstIndex];
-        if (!isSafeInstructionForGroupedShapeDedup(*RouteInst)) {
-          return false;
-        }
-        Value *RouteOp = RouteInst->getOperand(OpIndex);
-        if (RouteOp->getType() != ExpectedTy) {
-          return false;
-        }
-
-        if (RepOpIsInternal) {
-          unsigned DepIdx = RepPayloadIndex.lookup(RepOpInst);
-          if (DepIdx >= InstIndex) {
-            return false;
-          }
-          const Instruction *RouteOpInst = dyn_cast<Instruction>(RouteOp);
-          if (RouteOpInst == nullptr || RouteOpInst->getParent() != Route.Block) {
-            return false;
-          }
-          if (Route.PayloadIndex.count(RouteOpInst) == 0 || Route.PayloadIndex.lookup(RouteOpInst) != DepIdx) {
-            return false;
-          }
-          continue;
-        }
-
-        if (KeepExact) {
-          if (RouteOp != RepOp) {
-            return false;
-          }
-          continue;
-        }
-
-        if (!RepOp->getType()->isFirstClassType()) {
-          if (RouteOp != RepOp) {
-            return false;
-          }
-          continue;
-        }
-        if (!isPortableGroupedOperand(RepOp, *Rep.getParent()) || !isPortableGroupedOperand(RouteOp, *Rep.getParent())) {
-          return false;
-        }
-      }
-    }
-  }
-
-  return true;
+  GroupedInstructionPlan Plan;
+  return buildGroupedInstructionPlan(Rep, Members, StateMap, Plan);
 }
 
 bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicBlock *> Members, DenseMap<BasicBlock *, ConstantInt *> &StateMap, AllocaInst *StateSlot, BasicBlock *DispatchBB, SwitchInst &DispatchSwitch) {
-  if (Members.size() < 2) {
+  GroupedInstructionPlan Plan;
+  if (!buildGroupedInstructionPlan(Rep, Members, StateMap, Plan)) {
     return false;
   }
 
-  if (!canRewriteGroupedInstructionBlock(Rep, Members, StateMap)) {
-    return false;
-  }
-
-  SmallVector<Instruction *, 16> RepPayload;
-  collectPayloadInstructions(Rep, RepPayload);
-  if (RepPayload.empty()) {
-    return false;
-  }
-  const std::string ShapeKey = buildBlockShapeKey(Rep);
-  if (ShapeKey.empty()) {
-    return false;
-  }
-
-  struct RouteInst {
-    ConstantInt *SrcState = nullptr;
-    ConstantInt *DstState = nullptr;
-    BasicBlock *Block = nullptr;
-    SmallVector<Instruction *, 16> Payload;
-    DenseMap<Instruction *, unsigned> PayloadIndex;
-  };
-
-  SmallVector<RouteInst, 8> Routes;
-  Routes.reserve(Members.size());
-  for (BasicBlock *Member : Members) {
-    BranchInst *Br = dyn_cast<BranchInst>(Member->getTerminator());
-    if (Br == nullptr || !Br->isUnconditional()) {
-      return false;
-    }
-
-    if (buildBlockShapeKey(*Member) != ShapeKey) {
-      return false;
-    }
-
-    SmallVector<Instruction *, 16> RoutePayload;
-    collectPayloadInstructions(*Member, RoutePayload);
-    if (RoutePayload.size() != RepPayload.size()) {
-      return false;
-    }
-
-    DenseMap<BasicBlock *, ConstantInt *>::iterator SrcIt = StateMap.find(Member);
-    DenseMap<BasicBlock *, ConstantInt *>::iterator DstIt = StateMap.find(Br->getSuccessor(0));
-    if (SrcIt == StateMap.end() || DstIt == StateMap.end()) {
-      return false;
-    }
-
-    RouteInst Route;
-    Route.SrcState = SrcIt->second;
-    Route.DstState = DstIt->second;
-    Route.Block = Member;
-    Route.Payload = std::move(RoutePayload);
-    for (unsigned I = 0; I < Route.Payload.size(); ++I) {
-      Route.PayloadIndex[Route.Payload[I]] = I;
-    }
-    Routes.push_back(std::move(Route));
-  }
-
-  DenseMap<Instruction *, unsigned> RepPayloadIndex;
-  for (unsigned I = 0; I < RepPayload.size(); ++I) {
-    RepPayloadIndex[RepPayload[I]] = I;
-  }
-
-  for (unsigned InstIndex = 0; InstIndex < RepPayload.size(); ++InstIndex) {
-    Instruction *RepInst = RepPayload[InstIndex];
-    if (!isSafeInstructionForGroupedShapeDedup(*RepInst)) {
-      return false;
-    }
-
-    for (unsigned OpIndex = 0; OpIndex < RepInst->getNumOperands(); ++OpIndex) {
-      Value *RepOp = RepInst->getOperand(OpIndex);
-      Type *ExpectedTy = RepOp->getType();
-      const Instruction *RepOpInst = dyn_cast<Instruction>(RepOp);
-      const bool KeepExact = mustKeepExactOperand(*RepInst, OpIndex);
-      const bool RepOpIsInternal = RepOpInst != nullptr && RepOpInst->getParent() == &Rep && RepPayloadIndex.count(RepOpInst) != 0;
-
-      for (const RouteInst &Route : Routes) {
-        Instruction *RouteInst = Route.Payload[InstIndex];
-        if (!isSafeInstructionForGroupedShapeDedup(*RouteInst)) {
-          return false;
-        }
-        Value *RouteOp = RouteInst->getOperand(OpIndex);
-        if (RouteOp->getType() != ExpectedTy) {
-          return false;
-        }
-
-        if (RepOpIsInternal) {
-          unsigned DepIdx = RepPayloadIndex.lookup(const_cast<Instruction *>(RepOpInst));
-          if (DepIdx >= InstIndex) {
-            return false;
-          }
-          Instruction *RouteOpInst = dyn_cast<Instruction>(RouteOp);
-          if (RouteOpInst == nullptr || RouteOpInst->getParent() != Route.Block) {
-            return false;
-          }
-          if (Route.PayloadIndex.count(RouteOpInst) == 0 || Route.PayloadIndex.lookup(RouteOpInst) != DepIdx) {
-            return false;
-          }
-          continue;
-        }
-
-        if (KeepExact) {
-          if (RouteOp != RepOp) {
-            return false;
-          }
-          continue;
-        }
-
-        if (!RepOp->getType()->isFirstClassType()) {
-          if (RouteOp != RepOp) {
-            return false;
-          }
-          continue;
-        }
-        if (!isPortableGroupedOperand(RepOp, *Rep.getParent()) || !isPortableGroupedOperand(RouteOp, *Rep.getParent())) {
-          return false;
-        }
-      }
-    }
-  }
+  SmallVector<Instruction *, 16> &RepPayload = Plan.RepPayload;
+  DenseMap<Instruction *, unsigned> &RepPayloadIndex = Plan.RepPayloadIndex;
+  SmallVector<GroupedRouteData, 8> &Routes = Plan.Routes;
 
   LLVMContext &Ctx = Rep.getContext();
   Function *Parent = Rep.getParent();
-  Type *StateTy = StateSlot->getAllocatedType();
-  IntegerType *StateIntTy = dyn_cast<IntegerType>(StateTy);
-  if (StateIntTy == nullptr) {
-    return false;
-  }
-  AllocaInst *LocalStateSlot = createLocalStateSlot(*Parent, StateTy, Rep.getName() + ".shape.local");
+
   SmallVector<ConstantInt *, 8> RouteStates;
-  SmallVector<ConstantInt *, 8> LocalStateIds;
-  SmallVector<BasicBlock *, 8> RouteEntryBBs;
   RouteStates.reserve(Routes.size());
-  LocalStateIds.reserve(Routes.size());
-  RouteEntryBBs.reserve(Routes.size());
   for (unsigned I = 0; I < Routes.size(); ++I) {
     RouteStates.push_back(Routes[I].SrcState);
-    LocalStateIds.push_back(ConstantInt::get(StateIntTy, static_cast<uint64_t>(I + 1)));
-    RouteEntryBBs.push_back(BasicBlock::Create(Ctx, Rep.getName() + ".shape.route.entry", Parent, DispatchBB));
   }
-  if (!retargetDispatchCases(DispatchSwitch, RouteStates, RouteEntryBBs)) {
+
+  LocalDispatchSetup Routing;
+  if (!setupLocalDispatchForRoutes(Rep, RouteStates, StateSlot, DispatchBB, DispatchSwitch, "shape", Routing)) {
     return false;
   }
 
-  Instruction *OldTerm = Rep.getTerminator();
-  IRBuilder<> StateBuilder(OldTerm);
-
-  BasicBlock *StateDispatchBB = BasicBlock::Create(Ctx, Rep.getName() + ".shape.dispatch", Parent, DispatchBB);
-  BasicBlock *StateDefaultBB = BasicBlock::Create(Ctx, Rep.getName() + ".shape.default", Parent, DispatchBB);
   BasicBlock *ExecBB = BasicBlock::Create(Ctx, Rep.getName() + ".shape.exec", Parent, DispatchBB);
 
   SmallVector<BasicBlock *, 8> RouteBlocks;
@@ -516,21 +443,8 @@ bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicB
   for (unsigned I = 0; I < Routes.size(); ++I) {
     RouteBlocks.push_back(BasicBlock::Create(Ctx, Rep.getName() + ".shape.route", Parent, DispatchBB));
   }
-
-  StateBuilder.CreateBr(StateDispatchBB);
-  OldTerm->eraseFromParent();
-
   for (unsigned I = 0; I < Routes.size(); ++I) {
-    IRBuilder<> RouteEntryBuilder(RouteEntryBBs[I]);
-    RouteEntryBuilder.CreateStore(LocalStateIds[I], LocalStateSlot);
-    RouteEntryBuilder.CreateBr(StateDispatchBB);
-  }
-
-  IRBuilder<> DispatchBuilder(StateDispatchBB);
-  LoadInst *LocalState = DispatchBuilder.CreateLoad(StateTy, LocalStateSlot, "state.local.in");
-  SwitchInst *StateSwitch = DispatchBuilder.CreateSwitch(LocalState, StateDefaultBB, Routes.size());
-  for (unsigned I = 0; I < Routes.size(); ++I) {
-    StateSwitch->addCase(LocalStateIds[I], RouteBlocks[I]);
+    Routing.StateSwitch->addCase(Routing.LocalStateIds[I], RouteBlocks[I]);
   }
 
   for (BasicBlock *RouteBB : RouteBlocks) {
@@ -545,7 +459,7 @@ bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicB
     return PhiBuilder.CreatePHI(Ty, Routes.size(), Name);
   };
 
-  PHINode *NextStatePhi = CreatePhiAtTop(StateTy, "next.phi");
+  PHINode *NextStatePhi = CreatePhiAtTop(StateSlot->getAllocatedType(), "next.phi");
   for (unsigned I = 0; I < Routes.size(); ++I) {
     NextStatePhi->addIncoming(Routes[I].DstState, RouteBlocks[I]);
   }
@@ -555,7 +469,7 @@ bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicB
     for (unsigned OpIndex = 0; OpIndex < RepInst->getNumOperands(); ++OpIndex) {
       Value *RepOp = RepInst->getOperand(OpIndex);
       Instruction *RepOpInst = dyn_cast<Instruction>(RepOp);
-      const bool KeepExact = mustKeepExactOperand(*RepInst, OpIndex);
+      const bool KeepExact = shouldKeepExactGroupedOperand(*RepInst, OpIndex);
       const bool RepOpIsInternal = RepOpInst != nullptr && RepOpInst->getParent() == &Rep && RepPayloadIndex.count(RepOpInst) != 0;
 
       if (KeepExact || RepOpIsInternal || !RepOp->getType()->isFirstClassType()) {
@@ -583,7 +497,7 @@ bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicB
       Value *RepOp = RepInst->getOperand(OpIndex);
       Value *NewOp = nullptr;
       Instruction *RepOpInst = dyn_cast<Instruction>(RepOp);
-      const bool KeepExact = mustKeepExactOperand(*RepInst, OpIndex);
+      const bool KeepExact = shouldKeepExactGroupedOperand(*RepInst, OpIndex);
       const bool RepOpIsInternal = RepOpInst != nullptr && RepOpInst->getParent() == &Rep && RepPayloadIndex.count(RepOpInst) != 0;
 
       if (RepOpIsInternal) {
@@ -611,10 +525,7 @@ bool rewriteGroupedInstructionBlockToDispatcher(BasicBlock &Rep, ArrayRef<BasicB
   ExecBuilder.CreateStore(NextStatePhi, StateSlot);
   ExecBuilder.CreateBr(DispatchBB);
 
-  IRBuilder<> DefaultBuilder(StateDefaultBB);
-  Function *Trap = Intrinsic::getDeclaration(Parent->getParent(), Intrinsic::trap);
-  DefaultBuilder.CreateCall(Trap);
-  DefaultBuilder.CreateUnreachable();
+  emitTrapAndUnreachable(*Routing.StateDefaultBB);
 
   for (SmallVector<Instruction *, 16>::reverse_iterator It = RepPayload.rbegin(); It != RepPayload.rend(); ++It) {
     (*It)->eraseFromParent();

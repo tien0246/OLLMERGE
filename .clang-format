@@ -1,2 +1,5 @@
 BasedOnStyle: LLVM
 ColumnLimit: 100000
+InsertNewlineAtEOF: true
+KeepEmptyLines:
+  AtEndOfFile: false
