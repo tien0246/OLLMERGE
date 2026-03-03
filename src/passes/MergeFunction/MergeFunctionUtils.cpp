@@ -84,15 +84,11 @@ bool hasOnlyDirectCalleeUses(const llvm::Value &V, llvm::SmallPtrSet<const llvm:
 }
 
 bool isSupportedMergedScalarType(llvm::Type *Ty, const llvm::DataLayout &DL) {
-  if (Ty->isIntegerTy()) {
-    return Ty->getIntegerBitWidth() <= 64;
+  (void)DL;
+  if (Ty->isVoidTy() || Ty->isTokenTy() || Ty->isLabelTy() || Ty->isMetadataTy() || Ty->isX86_AMXTy()) {
+    return false;
   }
-
-  if (Ty->isPointerTy()) {
-    return DL.getPointerTypeSizeInBits(Ty) <= 64;
-  }
-
-  return Ty->isFloatTy() || Ty->isDoubleTy();
+  return Ty->isSized();
 }
 
 } // namespace
@@ -235,57 +231,25 @@ bool hasSupportedSignature(const llvm::Function &F, const llvm::DataLayout &DL) 
   return true;
 }
 
-llvm::Value *packToI64(llvm::Value *V, llvm::IRBuilder<> &B) {
-  llvm::Type *Ty = V->getType();
-  llvm::Type *I64 = llvm::Type::getInt64Ty(B.getContext());
-
-  if (Ty->isIntegerTy()) {
-    unsigned Bits = Ty->getIntegerBitWidth();
-    if (Bits == 64) {
-      return V;
-    }
-    return B.CreateZExt(V, I64);
+llvm::AllocaInst *createEntryAlloca(llvm::Function &F, llvm::Type *Ty, llvm::StringRef Name) {
+  llvm::BasicBlock &Entry = F.getEntryBlock();
+  llvm::BasicBlock::iterator InsertIt = Entry.getFirstNonPHIOrDbgOrAlloca();
+  if (InsertIt != Entry.end()) {
+    llvm::IRBuilder<> B(&*InsertIt);
+    return B.CreateAlloca(Ty, nullptr, Name);
   }
-
-  if (Ty->isPointerTy()) {
-    return B.CreatePtrToInt(V, I64);
-  }
-
-  if (Ty->isFloatTy()) {
-    llvm::Value *I32 = B.CreateBitCast(V, llvm::Type::getInt32Ty(B.getContext()));
-    return B.CreateZExt(I32, I64);
-  }
-
-  if (Ty->isDoubleTy()) {
-    return B.CreateBitCast(V, I64);
-  }
-
-  llvm_unreachable("unsupported type in packToI64");
+  llvm::IRBuilder<> B(&Entry);
+  return B.CreateAlloca(Ty, nullptr, Name);
 }
 
-llvm::Value *unpackFromI64(llvm::Value *V, llvm::Type *DstTy, llvm::IRBuilder<> &B) {
-  if (DstTy->isIntegerTy()) {
-    unsigned Bits = DstTy->getIntegerBitWidth();
-    if (Bits == 64) {
-      return V;
-    }
-    return B.CreateTrunc(V, DstTy);
-  }
+void storeValueToI8Slot(llvm::Value *V, llvm::Value *SlotI8, llvm::IRBuilder<> &B) {
+  llvm::Value *TypedPtr = B.CreateBitCast(SlotI8, V->getType()->getPointerTo());
+  B.CreateStore(V, TypedPtr);
+}
 
-  if (DstTy->isPointerTy()) {
-    return B.CreateIntToPtr(V, DstTy);
-  }
-
-  if (DstTy->isFloatTy()) {
-    llvm::Value *I32 = B.CreateTrunc(V, llvm::Type::getInt32Ty(B.getContext()));
-    return B.CreateBitCast(I32, DstTy);
-  }
-
-  if (DstTy->isDoubleTy()) {
-    return B.CreateBitCast(V, DstTy);
-  }
-
-  llvm_unreachable("unsupported type in unpackFromI64");
+llvm::Value *loadValueFromI8Slot(llvm::Type *Ty, llvm::Value *SlotI8, llvm::IRBuilder<> &B) {
+  llvm::Value *TypedPtr = B.CreateBitCast(SlotI8, Ty->getPointerTo());
+  return B.CreateLoad(Ty, TypedPtr);
 }
 
 } // namespace ollmerge

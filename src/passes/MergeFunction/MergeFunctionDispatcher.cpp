@@ -32,7 +32,7 @@ using namespace llvm;
 namespace ollmerge {
 namespace {
 
-void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetBB, PHINode *RetPhi) {
+void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetBB, Value *RetSlotI8) {
   for (BasicBlock &OldBB : Src) {
     BasicBlock *NewBB = cast<BasicBlock>(VMap[&OldBB]);
     for (Instruction &I : *NewBB) {
@@ -49,9 +49,7 @@ void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetB
 
     if (RI->getReturnValue() != nullptr) {
       IRBuilder<> B(RI);
-      RetPhi->addIncoming(packToI64(RI->getReturnValue(), B), NewBB);
-    } else {
-      RetPhi->addIncoming(ConstantInt::get(Type::getInt64Ty(Src.getContext()), 0), NewBB);
+      storeValueToI8Slot(RI->getReturnValue(), RetSlotI8, B);
     }
 
     BranchInst::Create(RetBB, RI);
@@ -66,6 +64,7 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
   }
 
   std::size_t RewrittenCalls = 0;
+  PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Merged.getContext()));
   for (BasicBlock &BB : Merged) {
     for (BasicBlock::iterator It = BB.begin(), End = BB.end(); It != End;) {
       Instruction *Inst = &*It++;
@@ -87,14 +86,24 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
       IRBuilder<> B(CI);
       SmallVector<Value *, 16> PackedArgs;
       PackedArgs.push_back(ConstantInt::get(Type::getInt32Ty(Merged.getContext()), SelIt->second));
+      AllocaInst *RetSlot = nullptr;
+      if (CI->getType()->isVoidTy()) {
+        PackedArgs.push_back(ConstantPointerNull::get(I8PtrTy));
+      } else {
+        RetSlot = createEntryAlloca(Merged, CI->getType(), "dispatch.ret.slot");
+        PackedArgs.push_back(B.CreateBitCast(RetSlot, I8PtrTy));
+      }
 
       unsigned PackedCount = 0;
-      for (Value *Arg : CI->args()) {
-        PackedArgs.push_back(packToI64(Arg, B));
+      for (unsigned ArgNo = 0; ArgNo < CI->arg_size(); ++ArgNo) {
+        Value *Arg = CI->getArgOperand(ArgNo);
+        AllocaInst *ArgSlot = createEntryAlloca(Merged, Arg->getType(), "dispatch.arg.slot");
+        B.CreateStore(Arg, ArgSlot);
+        PackedArgs.push_back(B.CreateBitCast(ArgSlot, I8PtrTy));
         ++PackedCount;
       }
       while (PackedCount < MaxArgs) {
-        PackedArgs.push_back(ConstantInt::get(Type::getInt64Ty(Merged.getContext()), 0));
+        PackedArgs.push_back(ConstantPointerNull::get(I8PtrTy));
         ++PackedCount;
       }
 
@@ -103,10 +112,11 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
 
       if (CI->getType()->isVoidTy()) {
         CI->eraseFromParent();
+        ++RewrittenCalls;
         continue;
       }
 
-      Value *Result = unpackFromI64(DispatchCall, CI->getType(), B);
+      Value *Result = B.CreateLoad(CI->getType(), RetSlot);
       CI->replaceAllUsesWith(Result);
       CI->eraseFromParent();
       ++RewrittenCalls;
@@ -157,11 +167,13 @@ bool explodeToOneInstructionBlocks(Function &F, std::size_t &SplitCounter, raw_o
 Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, raw_ostream *Log) {
   LLVMContext &Ctx = M.getContext();
   SmallVector<Type *, 16> ParamTypes;
+  PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Ctx));
   ParamTypes.push_back(Type::getInt32Ty(Ctx));
+  ParamTypes.push_back(I8PtrTy);
   for (unsigned I = 0; I < MaxArgs; ++I) {
-    ParamTypes.push_back(Type::getInt64Ty(Ctx));
+    ParamTypes.push_back(I8PtrTy);
   }
-  FunctionType *MergedTy = FunctionType::get(Type::getInt64Ty(Ctx), ParamTypes, false);
+  FunctionType *MergedTy = FunctionType::get(Type::getVoidTy(Ctx), ParamTypes, false);
 
   const std::string DispatcherName = "__ollmerge_merged_" + std::to_string(DispatcherIndex);
   Function *Merged = Function::Create(MergedTy, GlobalValue::InternalLinkage, DispatcherName, &M);
@@ -178,8 +190,11 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
   BasicBlock *DefaultBB = BasicBlock::Create(Ctx, "invalid", Merged);
   BasicBlock *RetBB = BasicBlock::Create(Ctx, "ret", Merged);
 
-  Argument *Selector = &*Merged->arg_begin();
+  Function::arg_iterator ArgIt = Merged->arg_begin();
+  Argument *Selector = &*ArgIt++;
   Selector->setName("selector");
+  Argument *RetSlotI8 = &*ArgIt++;
+  RetSlotI8->setName("ret.slot");
 
   IRBuilder<> EntryBuilder(EntryBB);
   SwitchInst *Switch = EntryBuilder.CreateSwitch(Selector, DefaultBB, static_cast<unsigned>(Group.size()));
@@ -187,8 +202,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
   emitTrapAndUnreachable(*DefaultBB);
 
   IRBuilder<> RetBuilder(RetBB);
-  PHINode *RetPhi = RetBuilder.CreatePHI(Type::getInt64Ty(Ctx), 8, "retv64");
-  RetBuilder.CreateRet(RetPhi);
+  RetBuilder.CreateRetVoid();
 
   for (unsigned I = 0; I < Group.size(); ++I) {
     Function *F = Group[I];
@@ -216,10 +230,11 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
 
     ValueToValueMapTy VMap;
     Function::arg_iterator MergedArgIt = Merged->arg_begin();
-    ++MergedArgIt;
+    ++MergedArgIt; // selector
+    ++MergedArgIt; // ret.slot
     for (Argument &Arg : F->args()) {
-      Value *PackedArg = &*MergedArgIt;
-      Value *UnpackedArg = unpackFromI64(PackedArg, Arg.getType(), CaseBuilder);
+      Value *PackedArgSlot = &*MergedArgIt;
+      Value *UnpackedArg = loadValueFromI8Slot(Arg.getType(), PackedArgSlot, CaseBuilder);
       VMap[&Arg] = UnpackedArg;
       ++MergedArgIt;
     }
@@ -239,7 +254,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
     }
 
     CaseBuilder.CreateBr(cast<BasicBlock>(VMap[&F->getEntryBlock()]));
-    remapAndFixReturns(*F, VMap, RetBB, RetPhi);
+    remapAndFixReturns(*F, VMap, RetBB, RetSlotI8);
 
     if (Log != nullptr) {
       *Log << "MergeFunction: dispatcher_case_done"
@@ -261,6 +276,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
 void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIndex, unsigned MaxArgs) {
   FunctionType *OrigTy = F.getFunctionType();
   LLVMContext &Ctx = F.getContext();
+  PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Ctx));
 
   F.deleteBody();
   BasicBlock *Entry = BasicBlock::Create(Ctx, "entry", &F);
@@ -268,19 +284,29 @@ void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIn
 
   SmallVector<Value *, 16> Args;
   Args.push_back(ConstantInt::get(Type::getInt32Ty(Ctx), SelectorIndex));
+  AllocaInst *RetSlot = nullptr;
+  if (OrigTy->getReturnType()->isVoidTy()) {
+    Args.push_back(ConstantPointerNull::get(I8PtrTy));
+  } else {
+    RetSlot = B.CreateAlloca(OrigTy->getReturnType(), nullptr, "ret.slot");
+    Args.push_back(B.CreateBitCast(RetSlot, I8PtrTy));
+  }
 
   unsigned ArgIndex = 0;
   for (Argument &A : F.args()) {
-    Args.push_back(packToI64(&A, B));
+    AllocaInst *ArgSlot = B.CreateAlloca(A.getType(), nullptr, "arg.slot");
+    B.CreateStore(&A, ArgSlot);
+    Args.push_back(B.CreateBitCast(ArgSlot, I8PtrTy));
     ++ArgIndex;
   }
   while (ArgIndex < MaxArgs) {
-    Args.push_back(ConstantInt::get(Type::getInt64Ty(Ctx), 0));
+    Args.push_back(ConstantPointerNull::get(I8PtrTy));
     ++ArgIndex;
   }
 
-  CallInst *Call = B.CreateCall(&Merged, Args);
-  Call->setCallingConv(Merged.getCallingConv());
+  CallInst *DispatchCall = B.CreateCall(&Merged, Args);
+  (void)DispatchCall;
+  DispatchCall->setCallingConv(Merged.getCallingConv());
 
   if (OrigTy->getReturnType()->isVoidTy()) {
     if (F.hasFnAttribute(Attribute::NoReturn)) {
@@ -291,7 +317,7 @@ void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIn
     return;
   }
 
-  B.CreateRet(unpackFromI64(Call, OrigTy->getReturnType(), B));
+  B.CreateRet(B.CreateLoad(OrigTy->getReturnType(), RetSlot));
 }
 
 void promoteEntryAllocas(Function &F) {

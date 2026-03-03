@@ -1,5 +1,0 @@
-assert_ge "$(count_merged_defs "$CASE_LL")" "1" "${CASE_NAME} dispatcher"
-assert_ge "$(func_body_count_substr "$CASE_LL" keep_a '@__ollmerge_merged_')" "1" "${CASE_NAME} keep_a wrapper"
-assert_ge "$(func_body_count_substr "$CASE_LL" main '@__ollmerge_merged_')" "1" "${CASE_NAME} main wrapper"
-assert_eq "$(func_body_count_substr "$CASE_LL" keep_b '@__ollmerge_merged_')" "0" "${CASE_NAME} keep_b untouched"
-assert_eq "$(func_body_count_substr "$CASE_LL" drop_c '@__ollmerge_merged_')" "0" "${CASE_NAME} drop_c untouched"

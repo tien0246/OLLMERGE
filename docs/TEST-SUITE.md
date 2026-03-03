@@ -28,25 +28,32 @@ Each Linux case directory contains:
 
 1. `test.c`
 2. `config.yaml`
+3. `check.sh`
+4. `expected.out`
 
 Example:
 
 ```text
-test/linux/cases/03_merge_wrapper_basic/
+test/linux/cases/merge_wrapper_basic/
   test.c
   config.yaml
+  check.sh
+  expected.out
 ```
 
 Per-case output:
 
 - `test/linux/out/<case_name>/`
+- plugin log: `test/linux/out/<case_name>/<case_name>.ollmerge.log`
+- build log: `test/linux/out/<case_name>/<case_name>.build.log`
 
 What `scripts/test.sh` checks per case:
 
-1. compile and run baseline binary
-2. compile and run obfuscated binary with plugin
-3. compare baseline and obfuscated output
-4. emit obfuscated LLVM IR (`*.obf.ll`)
+1. compile and run obfuscated binary with plugin
+2. emit obfuscated LLVM IR (`*.obf.ll`)
+3. execute case `check.sh` for strict assertions (including expected output match)
+
+`expected.out` is the golden expected runtime output for the case.
 
 ## Android Cases
 
@@ -62,7 +69,7 @@ Each Android case directory contains:
 Example:
 
 ```text
-test/android/cases/01_merge_basic/
+test/android/cases/merge_basic/
   native-lib.cpp
   check.sh
 ```
@@ -75,13 +82,16 @@ What `scripts/test_android.sh` does per case:
 4. extract `libnative-lib.so`
 5. run case `check.sh` with case environment
 6. store outputs in `test/android/out/<case_name>/`
+7. write per-case logs:
+8. plugin log: `test/android/out/<case_name>/<case_name>.ollmerge.log`
+9. Gradle log: `test/android/out/<case_name>/gradle.build.log`
 
 ## CTest Mapping
 
 CTest creates one test per Linux case and one test per Android case:
 
-- Linux: `ollmerge_test_linux_<case_name>`
-- Android: `ollmerge_test_android_<case_name>`
+- Linux: `linux_<case_name>`
+- Android: `android_<case_name>`
 
 Use labels to run one group:
 
@@ -93,7 +103,7 @@ Use labels to run one group:
 Add Linux case:
 
 1. create `test/linux/cases/<name>/`
-2. add `test.c` and `config.yaml`
+2. add `test.c`, `config.yaml`, `check.sh`, and `expected.out`
 3. run `./scripts/test.sh`
 
 Add Android case:

@@ -4,6 +4,7 @@
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 
 #include <map>
@@ -27,9 +28,11 @@ bool shouldProcessFunction(const llvm::Function &F, const std::set<std::string> 
 
 bool hasSupportedSignature(const llvm::Function &F, const llvm::DataLayout &DL);
 
-llvm::Value *packToI64(llvm::Value *V, llvm::IRBuilder<> &B);
+llvm::AllocaInst *createEntryAlloca(llvm::Function &F, llvm::Type *Ty, llvm::StringRef Name);
 
-llvm::Value *unpackFromI64(llvm::Value *V, llvm::Type *DstTy, llvm::IRBuilder<> &B);
+void storeValueToI8Slot(llvm::Value *V, llvm::Value *SlotI8, llvm::IRBuilder<> &B);
+
+llvm::Value *loadValueFromI8Slot(llvm::Type *Ty, llvm::Value *SlotI8, llvm::IRBuilder<> &B);
 
 } // namespace ollmerge
 

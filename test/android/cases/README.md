@@ -10,7 +10,7 @@ Required file per case:
 Example:
 
 ```text
-01_merge_basic/
+merge_basic/
   native-lib.cpp
   check.sh
 ```

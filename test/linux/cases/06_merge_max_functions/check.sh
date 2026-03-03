@@ -1,1 +1,0 @@
-assert_ge "$(count_merged_defs "$CASE_LL")" "3" "${CASE_NAME} dispatcher count"

@@ -107,6 +107,8 @@ for case_dir in "${case_dirs[@]}"; do
   case_out="${OUT_ROOT}/${case_name}"
   apk_path="${app_dir}/app/build/outputs/apk/debug/app-debug.apk"
   extracted_so="${case_out}/libnative-lib.so"
+  case_log="${case_out}/${case_name}.ollmerge.log"
+  gradle_log="${case_out}/gradle.build.log"
 
   if [[ ! -f "${case_src}" ]]; then
     echo "[FAIL] missing ${case_src}" >&2
@@ -119,6 +121,8 @@ for case_dir in "${case_dirs[@]}"; do
 
   rm -rf "${app_dir}" "${case_out}"
   mkdir -p "${case_out}"
+  : > "${case_log}"
+  : > "${gradle_log}"
   cp -R "${TEMPLATE_ROOT}" "${app_dir}"
 
   sed -i \
@@ -134,7 +138,7 @@ for case_dir in "${case_dirs[@]}"; do
 
   rm -rf "${app_dir}/app/.cxx" "${app_dir}/app/build" "${app_dir}/build"
 
-  "${GRADLE_BIN}" --no-daemon -p "${app_dir}" -Dorg.gradle.java.home="${ANDROID_JDK_ROOT}" :app:assembleDebug
+  OLLMERGE_LOG_FILE="${case_log}" "${GRADLE_BIN}" --no-daemon -p "${app_dir}" -Dorg.gradle.java.home="${ANDROID_JDK_ROOT}" :app:assembleDebug 2>&1 | tee -a "${gradle_log}"
 
   if [[ ! -f "${apk_path}" ]]; then
     echo "[FAIL] missing ${apk_path}" >&2
@@ -154,6 +158,7 @@ for case_dir in "${case_dirs[@]}"; do
   CASE_APP_DIR="${app_dir}" \
   CASE_APK="${apk_path}" \
   CASE_SO="${extracted_so}" \
+  CASE_LOG="${case_log}" \
   NDK_NM="${NDK_NM}" \
   /usr/bin/env bash "${case_check}"
   echo "[PASS] ${case_name}"

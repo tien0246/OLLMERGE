@@ -140,10 +140,9 @@ Extra safety filters:
 
 Signature support model:
 
-- integer up to 64 bits
-- pointer up to 64 bits
-- float
-- double
+- sized first class argument and return types
+- includes integer, pointer, floating, vector, array, struct by value
+- excludes token, metadata, label, x86_amx and non-sized types
 - void return
 
 ## 5. Pre merge split stage
@@ -174,8 +173,9 @@ Function:
 Dispatcher ABI:
 
 1. argument 0 is selector `i32`
-2. next arguments are packed slots `i64`
-3. return type is `i64`
+2. argument 1 is return slot pointer `i8*` (can be null for void callers)
+3. next arguments are argument slot pointers `i8*`
+4. return type is `void`
 
 Core structure:
 
@@ -183,7 +183,7 @@ Core structure:
 2. `entry` has switch on selector
 3. each selected source function maps to one switch case
 4. function body is cloned into merged function
-5. returns are normalized into one `ret` block by `PHI`
+5. returns are normalized into one `ret` block and non-void returns store into return slot
 6. invalid selector path calls trap intrinsic
 7. dispatcher symbol name is `__ollmerge_merged_<group-index>`
 
@@ -204,7 +204,7 @@ Behavior:
 1. build map from original function pointer to selector index
 2. scan call instructions inside merged function
 3. when callee is inside same merge group, replace direct call with recursive dispatcher call
-4. repack args and unpack return
+4. materialize argument slots, call dispatcher recursively, then load return from return slot
 
 This avoids wrapper to wrapper hop inside merged body.
 
@@ -219,25 +219,26 @@ Behavior:
 
 1. delete original function body
 2. build tiny wrapper body
-3. wrapper packs args into dispatcher ABI
+3. wrapper stores args into stack slots and passes slot pointers into dispatcher ABI
 4. wrapper calls merged dispatcher with selector id
-5. wrapper unpacks return and returns
+5. wrapper loads return from return slot and returns
 
-## 9. Packing and unpacking model
+## 9. Slot based ABI model
 
 Functions:
 
-- `packToI64`
-- `unpackFromI64`
+- `createEntryAlloca`
+- `storeValueToI8Slot`
+- `loadValueFromI8Slot`
 - file `src/passes/MergeFunction/MergeFunctionUtils.cpp`
 
 Mapping:
 
-1. int less than 64 uses extend and trunc
-2. int 64 is direct
-3. pointer uses ptr to int and int to ptr
-4. float uses bitcast to i32 then extend
-5. double uses bitcast to i64
+1. wrappers and rewritten internal calls allocate per-argument typed slots
+2. arguments are stored into slots and passed as `i8*`
+3. dispatcher case loads typed values from each slot before executing cloned body
+4. non-void return values are stored into return slot
+5. caller wrapper/internal call loads typed return value from return slot
 
 ## 10. Flatten stage
 
@@ -402,6 +403,6 @@ LLD relocation fixup keeps jumps and calls correct after section reorder.
 
 1. check active config in `build/linux/config.yaml`
 2. run case through `scripts/test.sh`
-3. inspect `OLLMERGE.log`
+3. inspect case plugin log `test/linux/out/<case>/<case>.ollmerge.log`
 4. inspect `flatten_dedup_stats` counters
 5. inspect generated IR `test/linux/out/<case>/<case>.obf.ll`

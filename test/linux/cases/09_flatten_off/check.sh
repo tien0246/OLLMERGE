@@ -1,1 +1,0 @@
-assert_eq "$(merged_body_count_substr "$CASE_LL" 'switch i64')" "0" "${CASE_NAME} switch i64"

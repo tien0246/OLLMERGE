@@ -5,7 +5,6 @@ ROOT="/ollmerge"
 BUILD_DIR="${ROOT}/build/linux"
 PLUGIN="${BUILD_DIR}/libOLLMERGE.so"
 CONFIG_DST="${BUILD_DIR}/config.yaml"
-LOG_FILE="${ROOT}/OLLMERGE.log"
 CASES_ROOT="${ROOT}/test/linux/cases"
 OUT_ROOT="${ROOT}/test/linux/out"
 CTEST_DIR="${ROOT}/build/ctest_linux"
@@ -82,15 +81,16 @@ for case_dir in "${case_dirs[@]}"; do
   case_name="$(basename "${case_dir}")"
   src="${case_dir}/test.c"
   cfg="${case_dir}/config.yaml"
+  check="${case_dir}/check.sh"
   out_dir="${OUT_ROOT}/${case_name}"
-  base_bin="${out_dir}/${case_name}.base"
   obf_obj="${out_dir}/${case_name}.obf.o"
   obf_bin="${out_dir}/${case_name}.obf"
-  base_out="${out_dir}/${case_name}.base.out"
   obf_out="${out_dir}/${case_name}.obf.out"
   ll="${out_dir}/${case_name}.obf.ll"
+  case_log="${out_dir}/${case_name}.ollmerge.log"
+  build_log="${out_dir}/${case_name}.build.log"
 
-  if [[ ! -f "${src}" || ! -f "${cfg}" ]]; then
+  if [[ ! -f "${src}" || ! -f "${cfg}" || ! -f "${check}" ]]; then
     echo "[FAIL] invalid case layout: ${case_dir}" >&2
     exit 1
   fi
@@ -98,25 +98,29 @@ for case_dir in "${case_dirs[@]}"; do
   rm -rf "${out_dir}"
   mkdir -p "${out_dir}"
   cp "${cfg}" "${CONFIG_DST}"
-  : > "${LOG_FILE}"
+  : > "${case_log}"
+  : > "${build_log}"
 
-  "${CLANG_BIN}" "${COMMON_FLAGS[@]}" "${src}" -o "${base_bin}"
-  "${base_bin}" > "${base_out}"
-
-  "${CLANG_BIN}" "${COMMON_FLAGS[@]}" -fpass-plugin="${PLUGIN}" -fbasic-block-sections=all -ffunction-sections -fdata-sections -c "${src}" -o "${obf_obj}"
-  "${CLANG_BIN}" -fuse-ld=lld "${obf_obj}" -Wl,--gc-sections -Wl,--shuffle-sections=.text*=0 -o "${obf_bin}"
+  echo "[STEP] obfuscated_compile ${src}" | tee -a "${build_log}"
+  OLLMERGE_LOG_FILE="${case_log}" "${CLANG_BIN}" "${COMMON_FLAGS[@]}" -fpass-plugin="${PLUGIN}" -fbasic-block-sections=all -ffunction-sections -fdata-sections -c "${src}" -o "${obf_obj}" 2>&1 | tee -a "${build_log}"
+  echo "[STEP] obfuscated_link ${obf_obj}" | tee -a "${build_log}"
+  "${CLANG_BIN}" -fuse-ld=lld "${obf_obj}" -Wl,--gc-sections -Wl,--shuffle-sections=.text*=0 -o "${obf_bin}" 2>&1 | tee -a "${build_log}"
+  echo "[STEP] obfuscated_run ${obf_bin}" | tee -a "${build_log}"
   "${obf_bin}" > "${obf_out}"
 
-  if ! cmp -s "${base_out}" "${obf_out}"; then
-    echo "[FAIL] runtime mismatch: ${case_name}" >&2
-    echo "--- baseline" >&2
-    cat "${base_out}" >&2
-    echo "--- obfuscated" >&2
-    cat "${obf_out}" >&2
-    exit 1
-  fi
+  echo "[STEP] emit_obfuscated_ir ${src}" | tee -a "${build_log}"
+  OLLMERGE_LOG_FILE="${case_log}" "${CLANG_BIN}" "${COMMON_FLAGS[@]}" -fpass-plugin="${PLUGIN}" -S -emit-llvm "${src}" -o "${ll}" 2>&1 | tee -a "${build_log}"
 
-  "${CLANG_BIN}" "${COMMON_FLAGS[@]}" -fpass-plugin="${PLUGIN}" -S -emit-llvm "${src}" -o "${ll}"
+  CASE_NAME="${case_name}" \
+  CASE_DIR="${case_dir}" \
+  CASE_OUT="${out_dir}" \
+  CASE_SRC="${src}" \
+  CASE_CFG="${cfg}" \
+  CASE_OBF_BIN="${obf_bin}" \
+  CASE_OBF_OUT="${obf_out}" \
+  CASE_LL="${ll}" \
+  CASE_LOG="${case_log}" \
+  /usr/bin/env bash "${check}"
 
   echo "[PASS] ${case_name}"
 done

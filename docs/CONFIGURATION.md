@@ -519,8 +519,10 @@ merge:
 ## Quick check list
 
 1. confirm active file is `build/linux/config.yaml` or `build/android/config.yaml`
-2. read `OLLMERGE.log` line with `config_path` and `config_loaded`
-3. read `candidate_scan_done`
-4. read skip line when candidate count is not enough
-5. read summary line `dispatchers=`
-6. read `flatten_dedup_stats` when dedup behavior is under review
+2. read plugin log line with `config_path` and `config_loaded`:
+3. for test runs: `test/linux/out/<case>/<case>.ollmerge.log` or `test/android/out/<case>/<case>.ollmerge.log`
+4. otherwise default file: `OLLMERGE.log`
+5. read `candidate_scan_done`
+6. read skip line when candidate count is not enough
+7. read summary line `dispatchers=`
+8. read `flatten_dedup_stats` when dedup behavior is under review

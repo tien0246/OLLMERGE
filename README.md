@@ -85,7 +85,7 @@ What it does:
 Compile object with plugin and section isolation:
 
 ```bash
-clang-19 -O0 -fno-inline -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fpass-plugin=/ollmerge/build/linux/libOLLMERGE.so -fbasic-block-sections=all -ffunction-sections -fdata-sections -c test/linux/cases/03_merge_wrapper_basic/test.c -o out.o
+clang-19 -O0 -fno-inline -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fpass-plugin=/ollmerge/build/linux/libOLLMERGE.so -fbasic-block-sections=all -ffunction-sections -fdata-sections -c test/linux/cases/merge_wrapper_basic/test.c -o out.o
 ```
 
 Link with LLD and section shuffle:
@@ -189,6 +189,8 @@ Linux case layout:
 
 - `test/linux/cases/<case>/test.c`
 - `test/linux/cases/<case>/config.yaml`
+- `test/linux/cases/<case>/check.sh`
+- `test/linux/cases/<case>/expected.out`
 
 Android case layout:
 
@@ -198,10 +200,16 @@ Android case layout:
 
 ## Logging
 
-Global plugin log:
+Default plugin log (when `OLLMERGE_LOG_FILE` is not set):
 
 - `OLLMERGE.log`
-- `scripts/test.sh` truncates this file before each case, so after a full run it contains the latest case log
+
+Per-case test logs:
+
+- Linux plugin log: `test/linux/out/<case>/<case>.ollmerge.log`
+- Linux build log: `test/linux/out/<case>/<case>.build.log`
+- Android plugin log: `test/android/out/<case>/<case>.ollmerge.log`
+- Android Gradle log: `test/android/out/<case>/gradle.build.log`
 
 Important log lines:
 
@@ -235,7 +243,7 @@ docs/
 
 ## Limitations
 
-1. Only supported scalar signatures are merged: `int<=64`, pointer<=64, `float`, `double`.
+1. Merge supports sized first-class argument and return types (plus `void` return). Token/metadata/label and other non-sized special types are excluded.
 2. Vararg and EH-related functions are excluded.
 3. Side-effect dedup is strict by design for correctness.
 4. `shape_dedup_all=true` is correctness-first, not guaranteed to reduce every repeated shape.
