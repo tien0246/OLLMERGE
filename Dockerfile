@@ -41,6 +41,7 @@ RUN apt-get install -y --no-install-recommends llvm-19-tools
 RUN apt-get install -y --no-install-recommends libclang-rt-19-dev
 RUN apt-get install -y --no-install-recommends clang-format-19
 RUN apt-get install -y --no-install-recommends shellcheck
+RUN apt-get install -y --no-install-recommends hyperfine
 
 RUN ln -sf /usr/bin/clang-19 /usr/bin/clang
 RUN ln -sf /usr/bin/clang++-19 /usr/bin/clang++

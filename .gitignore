@@ -29,3 +29,6 @@ test/android/local.properties
 # local scratch
 .android/
 .gradle-user/
+
+# benchmark outputs
+benchmark/results/

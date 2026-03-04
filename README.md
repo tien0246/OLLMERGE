@@ -54,6 +54,7 @@ docker compose exec dev bash
 cd /ollmerge
 ./scripts/build.sh
 ./scripts/test.sh
+./scripts/bench_linux.sh
 ./scripts/build_android.sh
 ./scripts/test_android.sh
 ```
@@ -161,6 +162,21 @@ Primary suite:
 ./scripts/test_android.sh
 ```
 
+Benchmark suite (Linux, crypto targets linked from test cases):
+
+```bash
+./scripts/bench_linux.sh
+```
+
+Benchmark target links:
+
+- `benchmark/targets/crypto_* -> test/linux/cases/crypto_*`
+
+Benchmark outputs:
+
+- `benchmark/results/<timestamp>/summary.csv`
+- `benchmark/results/<timestamp>/summary.md`
+
 This runs:
 
 1. Linux case suite in `test/linux/cases/*`
@@ -227,8 +243,13 @@ include/OLLMERGE/
 scripts/
   build.sh
   build_android.sh
+  bench_linux.sh
   test.sh
   test_android.sh
+benchmark/
+  targets/
+  template/
+  results/
 src/
   Core/
   passes/MergeFunction/
