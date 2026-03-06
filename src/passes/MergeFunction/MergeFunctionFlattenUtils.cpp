@@ -331,9 +331,6 @@ unsigned splitToSinglePayloadBlocks(Function &F) {
     BasicBlock *NewBB = BB->splitBasicBlock(SplitPoint, BB->getName() + ".i");
     ++SplitCount;
 
-    if (Queued.insert(BB).second) {
-      Worklist.push_back(BB);
-    }
     if (NewBB != nullptr && NewBB != Entry && !NewBB->isEHPad() && Queued.insert(NewBB).second) {
       Worklist.push_back(NewBB);
     }

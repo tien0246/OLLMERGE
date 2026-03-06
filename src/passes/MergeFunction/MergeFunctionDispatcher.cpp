@@ -20,7 +20,6 @@
 #include "llvm/IR/Type.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -31,6 +30,42 @@ using namespace llvm;
 
 namespace ollmerge {
 namespace {
+
+Value *tryReuseDispatcherArgSlot(Value *Arg, Type *ExpectedType, PointerType *I8PtrTy, IRBuilder<> &B) {
+  LoadInst *LI = dyn_cast<LoadInst>(Arg);
+  if (LI == nullptr || LI->getType() != ExpectedType) {
+    return nullptr;
+  }
+  if (LI->isVolatile() || LI->isAtomic()) {
+    return nullptr;
+  }
+
+  Value *LoadPtr = LI->getPointerOperand();
+  if (LoadPtr == nullptr) {
+    return nullptr;
+  }
+
+  if (LoadPtr->getType() == I8PtrTy) {
+    return LoadPtr;
+  }
+  if (LoadPtr->getType()->isPointerTy()) {
+    return B.CreateBitCast(LoadPtr, I8PtrTy);
+  }
+
+  Value *Slot = nullptr;
+  if (auto *BC = dyn_cast<BitCastInst>(LoadPtr)) {
+    Slot = BC->getOperand(0);
+  } else if (auto *AS = dyn_cast<AddrSpaceCastInst>(LoadPtr)) {
+    Slot = AS->getOperand(0);
+  } else if (auto *CE = dyn_cast<ConstantExpr>(LoadPtr); CE != nullptr && CE->isCast()) {
+    Slot = CE->getOperand(0);
+  }
+
+  if (Slot != nullptr && Slot->getType() == I8PtrTy) {
+    return Slot;
+  }
+  return nullptr;
+}
 
 void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetBB, Value *RetSlotI8) {
   for (BasicBlock &OldBB : Src) {
@@ -57,13 +92,16 @@ void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetB
   }
 }
 
-void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Group, unsigned MaxArgs, raw_ostream *Log = nullptr) {
+void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Group, unsigned MaxArgs, SlotABIMetrics *Metrics = nullptr, raw_ostream *Log = nullptr) {
   DenseMap<const Function *, unsigned> SelectorByFunction;
   for (unsigned I = 0; I < Group.size(); ++I) {
     SelectorByFunction[Group[I]] = I;
   }
 
   std::size_t RewrittenCalls = 0;
+  std::size_t ArgSlotCount = 0;
+  std::size_t RetSlotCount = 0;
+  std::size_t PaddingSlotCount = 0;
   PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Merged.getContext()));
   for (BasicBlock &BB : Merged) {
     for (BasicBlock::iterator It = BB.begin(), End = BB.end(); It != End;) {
@@ -92,19 +130,28 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
       } else {
         RetSlot = createEntryAlloca(Merged, CI->getType(), "dispatch.ret.slot");
         PackedArgs.push_back(B.CreateBitCast(RetSlot, I8PtrTy));
+        ++RetSlotCount;
       }
 
       unsigned PackedCount = 0;
       for (unsigned ArgNo = 0; ArgNo < CI->arg_size(); ++ArgNo) {
         Value *Arg = CI->getArgOperand(ArgNo);
+        Value *ReusableSlot = tryReuseDispatcherArgSlot(Arg, CI->getFunctionType()->getParamType(ArgNo), I8PtrTy, B);
+        if (ReusableSlot != nullptr) {
+          PackedArgs.push_back(ReusableSlot);
+          ++PackedCount;
+          continue;
+        }
         AllocaInst *ArgSlot = createEntryAlloca(Merged, Arg->getType(), "dispatch.arg.slot");
         B.CreateStore(Arg, ArgSlot);
         PackedArgs.push_back(B.CreateBitCast(ArgSlot, I8PtrTy));
         ++PackedCount;
+        ++ArgSlotCount;
       }
       while (PackedCount < MaxArgs) {
         PackedArgs.push_back(ConstantPointerNull::get(I8PtrTy));
         ++PackedCount;
+        ++PaddingSlotCount;
       }
 
       CallInst *DispatchCall = B.CreateCall(&Merged, PackedArgs);
@@ -112,8 +159,8 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
 
       if (CI->getType()->isVoidTy()) {
         CI->eraseFromParent();
-        ++RewrittenCalls;
-        continue;
+      ++RewrittenCalls;
+      continue;
       }
 
       Value *Result = B.CreateLoad(CI->getType(), RetSlot);
@@ -121,6 +168,13 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
       CI->eraseFromParent();
       ++RewrittenCalls;
     }
+  }
+
+  if (Metrics != nullptr) {
+    Metrics->InternalCallsRewritten += RewrittenCalls;
+    Metrics->InternalCallArgSlots += ArgSlotCount;
+    Metrics->InternalCallRetSlots += RetSlotCount;
+    Metrics->InternalCallPaddingSlots += PaddingSlotCount;
   }
 
   if (Log != nullptr) {
@@ -164,7 +218,7 @@ bool explodeToOneInstructionBlocks(Function &F, std::size_t &SplitCounter, raw_o
   return LocalSplitCount != 0;
 }
 
-Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, raw_ostream *Log) {
+Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, SlotABIMetrics *Metrics, raw_ostream *Log) {
   LLVMContext &Ctx = M.getContext();
   SmallVector<Type *, 16> ParamTypes;
   PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Ctx));
@@ -263,7 +317,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
     }
   }
 
-  rewriteInternalCallsToDispatcher(*Merged, Group, MaxArgs, Log);
+  rewriteInternalCallsToDispatcher(*Merged, Group, MaxArgs, Metrics, Log);
   if (Log != nullptr) {
     *Log << "MergeFunction: dispatcher_build_done"
          << " merged_func=" << Merged->getName() << "\n";
@@ -273,7 +327,7 @@ Function *buildMergedDispatcher(Module &M, ArrayRef<Function *> Group, unsigned 
   return Merged;
 }
 
-void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIndex, unsigned MaxArgs) {
+void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIndex, unsigned MaxArgs, SlotABIMetrics *Metrics) {
   FunctionType *OrigTy = F.getFunctionType();
   LLVMContext &Ctx = F.getContext();
   PointerType *I8PtrTy = PointerType::getUnqual(Type::getInt8Ty(Ctx));
@@ -290,6 +344,9 @@ void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIn
   } else {
     RetSlot = B.CreateAlloca(OrigTy->getReturnType(), nullptr, "ret.slot");
     Args.push_back(B.CreateBitCast(RetSlot, I8PtrTy));
+    if (Metrics != nullptr) {
+      ++Metrics->WrapperRetSlots;
+    }
   }
 
   unsigned ArgIndex = 0;
@@ -298,10 +355,20 @@ void rewriteFunctionAsWrapper(Function &F, Function &Merged, unsigned SelectorIn
     B.CreateStore(&A, ArgSlot);
     Args.push_back(B.CreateBitCast(ArgSlot, I8PtrTy));
     ++ArgIndex;
+    if (Metrics != nullptr) {
+      ++Metrics->WrapperArgSlots;
+    }
   }
   while (ArgIndex < MaxArgs) {
     Args.push_back(ConstantPointerNull::get(I8PtrTy));
     ++ArgIndex;
+    if (Metrics != nullptr) {
+      ++Metrics->WrapperPaddingSlots;
+    }
+  }
+
+  if (Metrics != nullptr) {
+    ++Metrics->WrapperFunctionsRewritten;
   }
 
   CallInst *DispatchCall = B.CreateCall(&Merged, Args);
@@ -346,7 +413,7 @@ void promoteEntryAllocas(Function &F) {
   PromoteMemToReg(Allocas, DT, &AC);
 }
 
-void canonicalizeMergedDispatcher(Function &F, int InstCombineMaxInsts, raw_ostream *Log) {
+void canonicalizeMergedDispatcher(Function &F, raw_ostream *Log) {
   PassBuilder PB;
   LoopAnalysisManager LAM;
   FunctionAnalysisManager FAM;
@@ -370,29 +437,13 @@ void canonicalizeMergedDispatcher(Function &F, int InstCombineMaxInsts, raw_ostr
   const std::size_t ElapsedMs = static_cast<std::size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(EarlyEnd - EarlyBegin).count());
   logCanonicalizeStage(Log, F, "EarlyCSE", "end", ElapsedMs);
 
-  const unsigned InstCount = countInstructions(F);
-  const bool SkipByPolicy = InstCombineMaxInsts < 0;
-  const bool SkipBySize = InstCombineMaxInsts > 0 && InstCount > static_cast<unsigned>(InstCombineMaxInsts);
-  if (SkipByPolicy || SkipBySize) {
-    logCanonicalizeStage(Log, F, "InstCombine", "skipped", 0);
-    if (Log != nullptr) {
-      *Log << "MergeFunction: canonicalize_instcombine_limit"
-           << " func=" << F.getName() << " insts=" << InstCount << " max_insts=" << InstCombineMaxInsts << "\n";
-      Log->flush();
-    }
-    return;
+  logCanonicalizeStage(Log, F, "InstCombine", "skipped", 0);
+  if (Log != nullptr) {
+    *Log << "MergeFunction: canonicalize_instcombine_skipped"
+         << " func=" << F.getName() << " policy=fixed_off"
+         << " insts=" << countInstructions(F) << "\n";
+    Log->flush();
   }
-
-  logCanonicalizeStage(Log, F, "InstCombine", "begin", 0);
-  std::chrono::steady_clock::time_point CombineBegin = std::chrono::steady_clock::now();
-  {
-    FunctionPassManager CombineFPM;
-    CombineFPM.addPass(InstCombinePass());
-    CombineFPM.run(F, FAM);
-  }
-  std::chrono::steady_clock::time_point CombineEnd = std::chrono::steady_clock::now();
-  const std::size_t CombineElapsedMs = static_cast<std::size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(CombineEnd - CombineBegin).count());
-  logCanonicalizeStage(Log, F, "InstCombine", "end", CombineElapsedMs);
 }
 
 } // namespace ollmerge

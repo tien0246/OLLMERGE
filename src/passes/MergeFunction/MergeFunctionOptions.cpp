@@ -17,7 +17,6 @@ template <> struct MappingTraits<ollmerge::MergeOptions> {
     IO.mapOptional("max_functions", Cfg.MaxFunctions, 0U);
     IO.mapOptional("split_before_merge", Cfg.SplitBeforeMerge, true);
     IO.mapOptional("canonicalize_dispatcher", Cfg.CanonicalizeDispatcher, true);
-    IO.mapOptional("canonicalize_instcombine_max_insts", Cfg.CanonicalizeInstCombineMaxInsts, -1);
     IO.mapOptional("flatten_dispatcher", Cfg.FlattenDispatcher, true);
     IO.mapOptional("shape_dedup_all", Cfg.ShapeDedupAll, false);
   }

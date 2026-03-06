@@ -1,0 +1,16 @@
+merge:
+  enabled: true
+  all_functions: false
+  use_annotations: false
+  whitelist:
+    - sum_a
+    - sum_b
+    - inc_a
+    - inc_b
+  blacklist: []
+  min_functions: 2
+  max_functions: 4
+  split_before_merge: false
+  canonicalize_dispatcher: true
+  flatten_dispatcher: false
+  shape_dedup_all: false

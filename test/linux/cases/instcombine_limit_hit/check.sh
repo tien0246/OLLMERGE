@@ -10,3 +10,4 @@ assert_merged_count_ge 1
 assert_function_calls_dispatcher noisy_a
 assert_function_calls_dispatcher noisy_b
 assert_log_contains 'canonicalize_stage .* stage=InstCombine phase=skipped'
+assert_log_contains 'canonicalize_instcombine_skipped .* policy=fixed_off'

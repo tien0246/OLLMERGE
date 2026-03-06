@@ -80,7 +80,7 @@ High level steps:
 3. collect annotations from module
 4. scan module functions and build candidate list
 5. optional split before merge
-6. shard candidates by max_functions
+6. bucket candidates by signature shape, then shard each bucket by `max_functions`
 7. build one dispatcher per shard
 8. optional canonicalize merged dispatcher
 9. optional flatten merged dispatcher
@@ -131,12 +131,13 @@ Selection precedence in code:
 
 Extra safety filters:
 
-1. reject vararg
-2. reject EH related instructions and EH pads
-3. reject token return
-4. reject musttail call
-5. reject unsupported direct use chain pattern
-6. reject unsupported signature type
+1. vararg uses fixed simple-safety mode
+2. only vararg subset is allowed: no vararg runtime intrinsics and no extra variadic callsite arguments
+3. reject EH related instructions and EH pads
+4. reject token return
+5. reject musttail call
+6. indirect/function-pointer escapes are supported via wrapper fallback policy
+7. reject unsupported signature type
 
 Signature support model:
 
@@ -205,6 +206,7 @@ Behavior:
 2. scan call instructions inside merged function
 3. when callee is inside same merge group, replace direct call with recursive dispatcher call
 4. materialize argument slots, call dispatcher recursively, then load return from return slot
+5. when possible, reuse already-loaded slot pointers to reduce temporary allocas/stores
 
 This avoids wrapper to wrapper hop inside merged body.
 
@@ -319,10 +321,7 @@ Function:
 Current behavior:
 
 1. run EarlyCSE pass
-2. optional InstCombine is controlled by `canonicalize_instcombine_max_insts`:
-3. if value `< 0`, skip InstCombine
-4. if value `= 0`, always run InstCombine
-5. if value `> 0`, run InstCombine only when instruction count is less than or equal to the configured limit
+2. InstCombine is fixed to `skipped` for stability
 
 ## 13. Log checkpoints
 
@@ -343,8 +342,12 @@ Key records in one compile:
 Most useful lines:
 
 - `MergeFunction: candidate_scan_done`
+- `MergeFunction: skip_metrics_summary`
+- `MergeFunction: skip_metrics_detail ...`
 - `MergeFunction: skipped reason=...`
 - `MergeFunction: internal_call_rewrite_done`
+- `MergeFunction: slot_abi_group_metrics ...`
+- `MergeFunction: slot_abi_total_metrics ...`
 - `MergeFunction: flatten_dedup_stats ...`
 - `MergeFunction: dispatchers=...`
 

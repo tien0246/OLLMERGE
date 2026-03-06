@@ -126,7 +126,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -135,7 +134,6 @@ Detailed field explanation with examples is in:
 
 - `docs/CONFIGURATION.md`
 - includes field by field examples
-- includes profile examples for practical use
 - includes pseudo code for selection flow
 
 ### Selection precedence
@@ -265,9 +263,10 @@ docs/
 ## Limitations
 
 1. Merge supports sized first-class argument and return types (plus `void` return). Token/metadata/label and other non-sized special types are excluded.
-2. Vararg and EH-related functions are excluded.
-3. Side-effect dedup is strict by design for correctness.
-4. `shape_dedup_all=true` is correctness-first, not guaranteed to reduce every repeated shape.
+2. EH-related functions are excluded.
+3. Vararg uses fixed simple-safety mode; function-pointer escapes are handled via built-in wrapper fallback policy.
+4. Side-effect dedup is strict by design for correctness.
+5. `shape_dedup_all=true` is correctness-first, not guaranteed to reduce every repeated shape.
 
 ## References
 

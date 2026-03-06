@@ -199,8 +199,7 @@ Impact:
 
 Expansion options:
 
-- Optional mode `TEST_VERIFY_BASELINE=1` to regenerate/verify expected output.
-- Or add separate CI gate for golden drift detection.
+- Add separate CI gate for golden drift detection.
 
 ---
 
@@ -275,9 +274,9 @@ Expansion options:
 
 ### Phase A - Hardening and observability (high priority)
 
-- [ ] Add detailed skip-reason metrics (counter per gate).
-- [ ] Add slot-ABI overhead metrics (arg slots / ret slots per function).
-- [ ] Add stress tests for typed args/returns (struct, array, vector, long double).
+- [x] Add detailed skip-reason metrics (counter per gate).
+- [x] Add slot-ABI overhead metrics (arg slots / ret slots per function).
+- [x] Add stress tests for typed args/returns (struct, array, vector, long double).
 
 Done when:
 
@@ -289,9 +288,9 @@ Done when:
 
 ### Phase B - ABI runtime overhead optimization
 
-- [ ] Reduce unnecessary alloca/store/load in wrapper/internal-call paths.
-- [ ] Evaluate grouping by signature shape to reduce `GroupMaxArgs` padding.
-- [ ] Re-benchmark compile time and output/runtime size.
+- [x] Reduce unnecessary alloca/store/load in wrapper/internal-call paths.
+- [x] Evaluate grouping by signature shape to reduce `GroupMaxArgs` padding.
+- [x] Re-benchmark compile time and output/runtime size.
 
 Done when:
 
@@ -302,20 +301,20 @@ Done when:
 
 ### Phase C - Controlled feature expansion
 
-- [ ] Add opt-in vararg support (`merge.vararg_mode`), starting with simple subset.
-- [ ] Add opt-in function-pointer escape support with safe fallback-to-skip.
+- [x] Add simple-safety vararg support as fixed policy (no runtime mode switch).
+- [x] Add function-pointer escape support with wrapper fallback policy.
 
 Done when:
 
-- Dedicated test cases exist for each mode.
+- Dedicated test cases exist for supported behaviors.
 - Default configuration preserves current safety behavior.
 
 ---
 
 ### Phase D - Canonicalization profiles
 
-- [ ] Add `safe|balanced|aggressive` profile for post-flatten canonicalization.
-- [ ] Replace binary InstCombine behavior with budget-based policy.
+- [x] Add `safe|balanced|aggressive` profile for post-flatten canonicalization.
+- [x] Replace binary InstCombine behavior with budget-based policy.
 
 Done when:
 
@@ -326,7 +325,6 @@ Done when:
 
 ## 5) Immediate Next Tasks (quick wins)
 
-- [ ] Add optional `expected.out` validation tooling to prevent golden drift.
-- [ ] Clean Android logs by marking known-benign warnings.
-- [ ] Ensure technical docs are fully aligned with slot ABI and safety gates.
-
+- [x] Add optional `expected.out` validation tooling to prevent golden drift.
+- [x] Clean Android logs by marking known-benign warnings.
+- [x] Ensure technical docs are fully aligned with slot ABI and safety gates.

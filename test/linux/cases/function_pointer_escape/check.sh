@@ -7,6 +7,6 @@ source "${CASE_DIR}/../../../../scripts/check.sh"
 
 check_common_outputs
 assert_merged_count_ge 1
-assert_function_not_calls_dispatcher escaped
+assert_function_calls_dispatcher escaped
 assert_function_calls_dispatcher direct_a
 assert_function_calls_dispatcher direct_b

@@ -6,7 +6,7 @@ set -euo pipefail
 source "${CASE_DIR}/../../../../scripts/check.sh"
 
 check_common_outputs
-assert_merged_count_ge 1
+assert_merged_count_eq 3
 assert_function_calls_dispatcher apply
-assert_function_not_calls_dispatcher add_two
-assert_function_not_calls_dispatcher mul_three
+assert_function_calls_dispatcher add_two
+assert_function_calls_dispatcher mul_three

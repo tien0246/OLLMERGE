@@ -122,3 +122,41 @@ assert_log_contains() {
     fail "log does not contain pattern: ${pattern}"
   fi
 }
+
+extract_log_metric() {
+  local line_pattern="$1"
+  local key="$2"
+  local line
+  line="$(grep -E "${line_pattern}" "${CASE_LOG}" | tail -n1 || true)"
+  if [[ -z "${line}" ]]; then
+    fail "no log line matches pattern: ${line_pattern}"
+  fi
+  local pair
+  pair="$(grep -Eo "${key}=[^[:space:]]+" <<<"${line}" | tail -n1 || true)"
+  if [[ -z "${pair}" ]]; then
+    fail "metric ${key} not found in line: ${line}"
+  fi
+  echo "${pair#*=}"
+}
+
+assert_log_metric_eq() {
+  local line_pattern="$1"
+  local key="$2"
+  local expected="$3"
+  local got
+  got="$(extract_log_metric "${line_pattern}" "${key}")"
+  if [[ "${got}" != "${expected}" ]]; then
+    fail "metric ${key} expected ${expected}, got ${got}"
+  fi
+}
+
+assert_log_metric_ge() {
+  local line_pattern="$1"
+  local key="$2"
+  local minv="$3"
+  local got
+  got="$(extract_log_metric "${line_pattern}" "${key}")"
+  if (( got < minv )); then
+    fail "metric ${key} expected >= ${minv}, got ${got}"
+  fi
+}

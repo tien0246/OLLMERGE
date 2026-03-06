@@ -319,6 +319,7 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
     DenseMap<BasicBlock *, SmallVector<BasicBlock *, 8>>::iterator GroupIt = GroupMembersByRepresentative.find(BB);
     if (GroupIt != GroupMembersByRepresentative.end() && GroupIt->second.size() > 1) {
       if (rewriteGroupedInstructionBlockToDispatcher(*BB, GroupIt->second, StateMap, StateSlot, DispatchBB, *DispatchSwitch)) {
+        DuplicateBlocks.push_back(BB);
         ++GroupedInstructionRewriteCount;
         continue;
       }
@@ -327,6 +328,7 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
         if (!rewriteGroupedUncondBlockToDispatcher(*BB, GroupIt->second, StateMap, StateSlot, DispatchBB, *DispatchSwitch)) {
           return 0;
         }
+        DuplicateBlocks.push_back(BB);
         ++GroupedUncondRewriteCount;
       } else if (!rewriteBlockToDispatcher(*BB, StateMap, StateSlot, DispatchBB, TrapDefaultTargets)) {
         return 0;

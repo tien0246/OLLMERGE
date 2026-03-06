@@ -85,6 +85,7 @@ What `scripts/test_android.sh` does per case:
 7. write per-case logs:
 8. plugin log: `test/android/out/<case_name>/<case_name>.ollmerge.log`
 9. Gradle log: `test/android/out/<case_name>/gradle.build.log`
+10. Gradle log: `test/android/out/<case_name>/gradle.build.log`
 
 ## CTest Mapping
 

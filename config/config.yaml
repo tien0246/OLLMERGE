@@ -8,6 +8,5 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: 0
   flatten_dispatcher: true
   shape_dedup_all: true

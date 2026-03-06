@@ -21,7 +21,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -52,7 +51,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -82,7 +80,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -112,7 +109,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -145,7 +141,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -178,7 +173,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -207,7 +201,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -237,7 +230,6 @@ merge:
   max_functions: 3
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -266,7 +258,6 @@ merge:
   max_functions: 0
   split_before_merge: false
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -295,40 +286,14 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: false
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
 
-### `merge.canonicalize_instcombine_max_insts`
+Canonicalization note:
 
-Type: integer
-
-Default: -1
-
-Meaning:
-
-- value `< 0`: skip InstCombine
-- value `= 0`: run InstCombine with no instruction-count limit
-- value `> 0`: run InstCombine only when dispatcher instruction count is less than or equal to this limit
-
-Example set bounded InstCombine:
-
-```yaml
-merge:
-  enabled: true
-  all_functions: true
-  use_annotations: true
-  whitelist: []
-  blacklist: []
-  min_functions: 2
-  max_functions: 0
-  split_before_merge: true
-  canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: 4000
-  flatten_dispatcher: true
-  shape_dedup_all: true
-```
+- when `canonicalize_dispatcher: true`, OLLMERGE runs `EarlyCSE`
+- InstCombine is intentionally fixed to `skipped` for stability
 
 ### `merge.flatten_dispatcher`
 
@@ -354,7 +319,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: false
   shape_dedup_all: true
 ```
@@ -385,7 +349,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: false
 ```
@@ -436,7 +399,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -457,7 +419,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -475,7 +436,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: true
 ```
@@ -493,7 +453,6 @@ merge:
   max_functions: 0
   split_before_merge: true
   canonicalize_dispatcher: true
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: true
   shape_dedup_all: false
 ```
@@ -511,7 +470,6 @@ merge:
   max_functions: 0
   split_before_merge: false
   canonicalize_dispatcher: false
-  canonicalize_instcombine_max_insts: -1
   flatten_dispatcher: false
   shape_dedup_all: false
 ```
