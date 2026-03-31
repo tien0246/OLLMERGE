@@ -12,7 +12,7 @@ merge:
     - f6
   blacklist: []
   min_functions: 2
-  max_functions: 3
+  max_functions: 7
   split_before_merge: true
   canonicalize_dispatcher: true
   flatten_dispatcher: true

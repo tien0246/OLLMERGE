@@ -12,3 +12,4 @@ assert_function_calls_dispatcher mid
 assert_function_calls_dispatcher top
 assert_log_metric_eq "MergeFunction: slot_abi_total_metrics" "internal_calls" 2
 assert_log_metric_eq "MergeFunction: slot_abi_total_metrics" "internal_arg_slots" 0
+assert_log_metric_eq "MergeFunction: slot_abi_total_metrics" "internal_ret_slots" 1

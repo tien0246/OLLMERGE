@@ -80,12 +80,11 @@ High level steps:
 3. collect annotations from module
 4. scan module functions and build candidate list
 5. optional split before merge
-6. bucket candidates by signature shape, then shard each bucket by `max_functions`
-7. build one dispatcher per shard
-8. optional canonicalize merged dispatcher
-9. optional flatten merged dispatcher
-10. rewrite source functions into wrappers
-11. emit summary log line
+6. shard the candidate set by `max_functions` and build one dispatcher per shard
+7. optional canonicalize merged dispatcher
+8. optional flatten merged dispatcher
+9. rewrite source functions into wrappers
+10. emit summary log line
 
 Main call chain graph:
 
@@ -98,7 +97,7 @@ flowchart TD
   D --> D2[shouldProcessFunction]
   D --> D3[hasSupportedSignature]
   A --> E[optional explodeToOneInstructionBlocks]
-  A --> F[for each group buildMergedDispatcher]
+  A --> F[for each shard buildMergedDispatcher]
   F --> F1[rewriteInternalCallsToDispatcher]
   A --> G[promoteEntryAllocas]
   A --> H[optional canonicalizeMergedDispatcher]
@@ -346,7 +345,7 @@ Most useful lines:
 - `MergeFunction: skip_metrics_detail ...`
 - `MergeFunction: skipped reason=...`
 - `MergeFunction: internal_call_rewrite_done`
-- `MergeFunction: slot_abi_group_metrics ...`
+- `MergeFunction: slot_abi_metrics ...`
 - `MergeFunction: slot_abi_total_metrics ...`
 - `MergeFunction: flatten_dedup_stats ...`
 - `MergeFunction: dispatchers=...`

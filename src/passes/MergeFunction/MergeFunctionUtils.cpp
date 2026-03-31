@@ -125,7 +125,7 @@ bool hasSimpleVarArgSemantics(const llvm::Function &F) {
   return hasOnlyFixedArityDirectCalls(F, F.getFunctionType()->getNumParams(), Visited);
 }
 
-bool isSupportedMergedScalarType(llvm::Type *Ty, const llvm::DataLayout &DL) {
+bool isSupportedMergedValueType(llvm::Type *Ty, const llvm::DataLayout &DL) {
   (void)DL;
   if (Ty->isVoidTy() || Ty->isTokenTy() || Ty->isLabelTy() || Ty->isMetadataTy() || Ty->isX86_AMXTy()) {
     return false;
@@ -334,12 +334,12 @@ bool shouldProcessFunction(const llvm::Function &F, const std::set<std::string> 
 
 SignatureSupportReason getSignatureSupportReason(const llvm::Function &F, const llvm::DataLayout &DL) {
   llvm::Type *RetTy = F.getReturnType();
-  if (!RetTy->isVoidTy() && !isSupportedMergedScalarType(RetTy, DL)) {
+  if (!RetTy->isVoidTy() && !isSupportedMergedValueType(RetTy, DL)) {
     return SignatureSupportReason::ReturnTypeUnsupported;
   }
 
   for (llvm::Type *ArgTy : F.getFunctionType()->params()) {
-    if (!isSupportedMergedScalarType(ArgTy, DL)) {
+    if (!isSupportedMergedValueType(ArgTy, DL)) {
       return SignatureSupportReason::ArgumentTypeUnsupported;
     }
   }
@@ -349,23 +349,6 @@ SignatureSupportReason getSignatureSupportReason(const llvm::Function &F, const 
 
 bool hasSupportedSignature(const llvm::Function &F, const llvm::DataLayout &DL) {
   return getSignatureSupportReason(F, DL) == SignatureSupportReason::Supported;
-}
-
-std::string getFunctionSignatureShapeKey(const llvm::Function &F) {
-  std::string Key;
-  llvm::raw_string_ostream OS(Key);
-  F.getReturnType()->print(OS);
-  OS << "(";
-  bool First = true;
-  for (llvm::Type *ArgTy : F.getFunctionType()->params()) {
-    if (!First) {
-      OS << ",";
-    }
-    ArgTy->print(OS);
-    First = false;
-  }
-  OS << ")";
-  return std::string(OS.str());
 }
 
 llvm::AllocaInst *createEntryAlloca(llvm::Function &F, llvm::Type *Ty, llvm::StringRef Name) {

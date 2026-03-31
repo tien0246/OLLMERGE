@@ -15,6 +15,7 @@ COMMON_FLAGS=(
   -fno-inline
   -fomit-frame-pointer
   -fno-stack-protector
+  -fno-exceptions
   -fno-unwind-tables
   -fno-asynchronous-unwind-tables
 )
@@ -39,8 +40,7 @@ if [[ -z "${CASE_NAME}" ]]; then
     -DCMAKE_PREFIX_PATH="${CMAKE_PREFIX}" \
     -DOLLMERGE_TEST_ENABLE_LINUX=ON \
     -DOLLMERGE_TEST_ENABLE_ANDROID=OFF
-
-  ctest --test-dir "${CTEST_DIR}" --output-on-failure -L linux
+  ctest --test-dir "${CTEST_DIR}" --output-on-failure -R '^linux_full_suite$'
   echo "[PASS] all tests"
   exit 0
 fi
@@ -60,7 +60,11 @@ if ! command -v ld.lld >/dev/null 2>&1 && ! command -v ld.lld-19 >/dev/null 2>&1
   exit 1
 fi
 
-if [[ -n "${CASE_NAME}" ]]; then
+if [[ "${CASE_NAME}" == "__all_cases" ]]; then
+  mkdir -p "${OUT_ROOT}"
+  find "${OUT_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  case_dirs=("${CASES_ROOT}"/*)
+elif [[ -n "${CASE_NAME}" ]]; then
   if [[ ! -d "${CASES_ROOT}/${CASE_NAME}" ]]; then
     echo "[FAIL] missing case: ${CASES_ROOT}/${CASE_NAME}" >&2
     exit 1
@@ -68,8 +72,8 @@ if [[ -n "${CASE_NAME}" ]]; then
   mkdir -p "${OUT_ROOT}"
   case_dirs=("${CASES_ROOT}/${CASE_NAME}")
 else
-  rm -rf "${OUT_ROOT}"
   mkdir -p "${OUT_ROOT}"
+  find "${OUT_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
   case_dirs=("${CASES_ROOT}"/*)
 fi
 
@@ -82,6 +86,7 @@ for case_dir in "${case_dirs[@]}"; do
   src="${case_dir}/test.c"
   cfg="${case_dir}/config.yaml"
   check="${case_dir}/check.sh"
+  input="${case_dir}/input.txt"
   out_dir="${OUT_ROOT}/${case_name}"
   obf_obj="${out_dir}/${case_name}.obf.o"
   obf_bin="${out_dir}/${case_name}.obf"
@@ -106,7 +111,11 @@ for case_dir in "${case_dirs[@]}"; do
   echo "[STEP] obfuscated_link ${obf_obj}" | tee -a "${build_log}"
   "${CLANG_BIN}" -fuse-ld=lld "${obf_obj}" -Wl,--gc-sections -Wl,--shuffle-sections=.text*=0 -o "${obf_bin}" 2>&1 | tee -a "${build_log}"
   echo "[STEP] obfuscated_run ${obf_bin}" | tee -a "${build_log}"
-  "${obf_bin}" > "${obf_out}"
+  if [[ -f "${input}" ]]; then
+    "${obf_bin}" < "${input}" > "${obf_out}"
+  else
+    "${obf_bin}" > "${obf_out}"
+  fi
 
   echo "[STEP] emit_obfuscated_ir ${src}" | tee -a "${build_log}"
   OLLMERGE_LOG_FILE="${case_log}" "${CLANG_BIN}" "${COMMON_FLAGS[@]}" -fpass-plugin="${PLUGIN}" -S -emit-llvm "${src}" -o "${ll}" 2>&1 | tee -a "${build_log}"
@@ -116,6 +125,7 @@ for case_dir in "${case_dirs[@]}"; do
   CASE_OUT="${out_dir}" \
   CASE_SRC="${src}" \
   CASE_CFG="${cfg}" \
+  CASE_INPUT="${input}" \
   CASE_OBF_BIN="${obf_bin}" \
   CASE_OBF_OUT="${obf_out}" \
   CASE_LL="${ll}" \
@@ -125,7 +135,9 @@ for case_dir in "${case_dirs[@]}"; do
   echo "[PASS] ${case_name}"
 done
 
-if [[ -n "${CASE_NAME}" ]]; then
+if [[ "${CASE_NAME}" == "__all_cases" ]]; then
+  echo "[PASS] all tests"
+elif [[ -n "${CASE_NAME}" ]]; then
   echo "[PASS] ${CASE_NAME}"
 else
   echo "[PASS] all tests"

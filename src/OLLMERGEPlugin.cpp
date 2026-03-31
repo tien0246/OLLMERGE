@@ -19,7 +19,6 @@ void registerOLLMERGEPasses(PassBuilder &PB) {
 
   std::function<bool(ModulePassManager &, const char *)> addMergePass = [](ModulePassManager &MPM, const char *OriginTag) -> bool {
     ollmerge::Log &Logger = ollmerge::Log::instance();
-    Logger.init();
     ollmerge::logLine(Logger.stream()) << "OLLMERGE: pipeline callback origin=" << OriginTag << " pid=" << getpid();
 
     ollmerge::PassFactory &Factory = ollmerge::PassFactory::instance();

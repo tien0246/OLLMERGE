@@ -149,7 +149,8 @@ Notes:
 
 - `min_functions` is applied after filtering.
 - If selected count `< min_functions`, pass skips merge for that module.
-- `max_functions > 0` shards selected functions into multiple dispatchers.
+- `max_functions: 0` merges the whole selected set into one dispatcher.
+- `max_functions: N` shards the selected set into dispatcher groups of at most `N` functions.
 
 ## Testing
 
@@ -184,9 +185,11 @@ This runs:
 Run via CTest:
 
 ```bash
-cmake -S /ollmerge -B /ollmerge/build/ctest -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang-19 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-19 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19/lib/cmake/llvm
-ctest --test-dir /ollmerge/build/ctest -L linux --output-on-failure
-ctest --test-dir /ollmerge/build/ctest -L android --output-on-failure
+cmake -S /ollmerge -B /ollmerge/build/ctest_linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang-19 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-19 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19/lib/cmake/llvm -DOLLMERGE_TEST_ENABLE_LINUX=ON -DOLLMERGE_TEST_ENABLE_ANDROID=OFF
+ctest --test-dir /ollmerge/build/ctest_linux -R '^linux_full_suite$' --output-on-failure
+
+cmake -S /ollmerge -B /ollmerge/build/ctest_android -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang-19 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-19 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19/lib/cmake/llvm -DOLLMERGE_TEST_ENABLE_LINUX=OFF -DOLLMERGE_TEST_ENABLE_ANDROID=ON
+ctest --test-dir /ollmerge/build/ctest_android -R '^android_full_suite$' --output-on-failure
 ```
 
 Case suite source:

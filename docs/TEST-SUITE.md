@@ -89,15 +89,24 @@ What `scripts/test_android.sh` does per case:
 
 ## CTest Mapping
 
-CTest creates one test per Linux case and one test per Android case:
+CTest registers:
 
-- Linux: `linux_<case_name>`
-- Android: `android_<case_name>`
+- aggregate full-suite tests:
+  - `linux_full_suite`
+  - `android_full_suite`
+- per-case tests:
+  - `linux_<case_name>`
+  - `android_<case_name>`
 
-Use labels to run one group:
+Use the aggregate tests for full-suite runs:
 
-- Linux group: `ctest --test-dir /ollmerge/build/ctest_linux -L linux --output-on-failure`
-- Android group: `ctest --test-dir /ollmerge/build/ctest_android -L android --output-on-failure`
+- Linux full suite: `ctest --test-dir /ollmerge/build/ctest_linux -R '^linux_full_suite$' --output-on-failure`
+- Android full suite: `ctest --test-dir /ollmerge/build/ctest_android -R '^android_full_suite$' --output-on-failure`
+
+Use labels for per-case groups only:
+
+- Linux per-case group: `ctest --test-dir /ollmerge/build/ctest_linux -L linux_case --output-on-failure`
+- Android per-case group: `ctest --test-dir /ollmerge/build/ctest_android -L android_case --output-on-failure`
 
 ## Adding New Cases
 

@@ -11,6 +11,7 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenValidation.h"
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionOptions.h"
+#include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/BasicBlock.h"
@@ -115,7 +116,7 @@ unsigned flattenDispatcherToInstructionCases(Function &F, raw_ostream *Log) {
 
   LLVMContext &Ctx = F.getContext();
   IntegerType *StateTy = Type::getInt64Ty(Ctx);
-  AllocaInst *StateSlot = new AllocaInst(StateTy, 0, "ollmerge.state", &Entry->front());
+  AllocaInst *StateSlot = createEntryAlloca(F, StateTy, "ollmerge.state");
 
   DenseMap<BasicBlock *, ConstantInt *> StateMap;
   uint64_t NextStateId = 1;

@@ -3,9 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <map>
 #include <set>
-#include <vector>
 
 #include "OLLMERGE/Core/Log.h"
 #include "OLLMERGE/Core/PassRegistry.h"
@@ -33,6 +31,7 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
   const bool MergeAll = Cfg.AllFunctions;
   const bool UseAnnotations = Cfg.UseAnnotations;
   const unsigned MinFunctions = std::max(2U, Cfg.MinFunctions);
+  const unsigned MaxFunctions = Cfg.MaxFunctions;
 
   raw_ostream &Log = ollmerge::Log::instance().stream();
   logLine(Log) << "MergeFunction: begin"
@@ -118,54 +117,25 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
     }
   }
 
-  const unsigned CandidateCount = static_cast<unsigned>(Candidates.size());
-  const unsigned MaxFunctionsPerDispatcher = Cfg.MaxFunctions == 0 ? CandidateCount : std::max(1U, Cfg.MaxFunctions);
-  std::vector<std::vector<Function *>> DispatcherGroups;
-  std::vector<std::string> DispatcherGroupShapes;
-  std::map<std::string, std::vector<Function *>> ShapeBuckets;
-  std::vector<std::string> ShapeOrder;
-  for (Function *F : Candidates) {
-    const std::string ShapeKey = getFunctionSignatureShapeKey(*F);
-    std::map<std::string, std::vector<Function *>>::iterator It = ShapeBuckets.find(ShapeKey);
-    if (It == ShapeBuckets.end()) {
-      ShapeOrder.push_back(ShapeKey);
-    }
-    ShapeBuckets[ShapeKey].push_back(F);
-  }
-
-  for (const std::string &ShapeKey : ShapeOrder) {
-    const std::vector<Function *> &Bucket = ShapeBuckets[ShapeKey];
-    for (unsigned Start = 0; Start < Bucket.size(); Start += MaxFunctionsPerDispatcher) {
-      const unsigned End = std::min(Start + MaxFunctionsPerDispatcher, static_cast<unsigned>(Bucket.size()));
-      std::vector<Function *> Group(Bucket.begin() + Start, Bucket.begin() + End);
-      DispatcherGroups.push_back(std::move(Group));
-      DispatcherGroupShapes.push_back(ShapeKey);
-    }
-  }
-
-  unsigned DispatcherCount = 0;
-  unsigned TotalDispatchCaseCount = 0;
   SlotABIMetrics TotalSlotMetrics;
-  for (unsigned GroupIndex = 0; GroupIndex < DispatcherGroups.size(); ++GroupIndex, ++DispatcherCount) {
-    const std::vector<Function *> &GroupStorage = DispatcherGroups[GroupIndex];
-    ArrayRef<Function *> Group(GroupStorage.data(), GroupStorage.size());
-    unsigned GroupMaxArgs = 0;
-    for (Function *GroupedFunction : Group) {
-      GroupMaxArgs = std::max(GroupMaxArgs, static_cast<unsigned>(GroupedFunction->arg_size()));
+  unsigned TotalDispatchCaseCount = 0;
+  unsigned DispatchersBuilt = 0;
+  const unsigned GroupLimit = MaxFunctions == 0 ? static_cast<unsigned>(Candidates.size()) : MaxFunctions;
+
+  for (unsigned GroupStart = 0; GroupStart < Candidates.size(); GroupStart += GroupLimit) {
+    const unsigned GroupSize = std::min(GroupLimit, static_cast<unsigned>(Candidates.size() - GroupStart));
+    ArrayRef<Function *> Group(Candidates.data() + GroupStart, GroupSize);
+
+    unsigned DispatcherMaxArgs = 0;
+    for (Function *Candidate : Group) {
+      DispatcherMaxArgs = std::max(DispatcherMaxArgs, static_cast<unsigned>(Candidate->arg_size()));
     }
 
-    logLine(Log) << "MergeFunction: dispatcher_group_begin"
-                 << " group=" << DispatcherCount << " size=" << Group.size() << " max_functions=" << MaxFunctionsPerDispatcher << " group_max_args=" << GroupMaxArgs
-                 << " group_shape=\"" << DispatcherGroupShapes[GroupIndex] << "\"";
+    logLine(Log) << "MergeFunction: dispatcher_begin"
+                 << " index=" << DispatchersBuilt << " size=" << Group.size() << " max_args=" << DispatcherMaxArgs;
 
-    logLine(Log) << "MergeFunction: build_dispatcher_begin"
-                 << " group=" << DispatcherCount;
-
-    SlotABIMetrics GroupSlotMetrics;
-    Function *Merged = buildMergedDispatcher(M, Group, GroupMaxArgs, DispatcherCount, &GroupSlotMetrics, &Log);
-
-    logLine(Log) << "MergeFunction: build_dispatcher_end"
-                 << " group=" << DispatcherCount << " merged_func=" << Merged->getName();
+    SlotABIMetrics DispatcherSlotMetrics;
+    Function *Merged = buildMergedDispatcher(M, Group, DispatcherMaxArgs, DispatchersBuilt, &DispatcherSlotMetrics, &Log);
 
     logLine(Log) << "MergeFunction: promote_alloca_begin merged_func=" << Merged->getName();
     promoteEntryAllocas(*Merged);
@@ -177,44 +147,48 @@ PreservedAnalyses MergeFunction::run(Module &M, ModuleAnalysisManager &) {
       logLine(Log) << "MergeFunction: canonicalize_end merged_func=" << Merged->getName();
     }
 
-    unsigned GroupDispatchCaseCount = 0;
+    unsigned DispatchCaseCount = 0;
     if (Cfg.FlattenDispatcher) {
       logLine(Log) << "MergeFunction: flatten_begin merged_func=" << Merged->getName();
 
-      GroupDispatchCaseCount = flattenDispatcherToInstructionCases(*Merged, &Log);
+      DispatchCaseCount = flattenDispatcherToInstructionCases(*Merged, &Log);
 
       logLine(Log) << "MergeFunction: flatten_end"
-                   << " merged_func=" << Merged->getName() << " dispatcher_cases=" << GroupDispatchCaseCount;
+                   << " merged_func=" << Merged->getName() << " dispatcher_cases=" << DispatchCaseCount;
 
       if (Cfg.CanonicalizeDispatcher) {
         logLine(Log) << "MergeFunction: post_flatten_canonicalize_skipped"
                      << " merged_func=" << Merged->getName() << " reason=stability";
       }
     }
-    TotalDispatchCaseCount += GroupDispatchCaseCount;
 
     logLine(Log) << "MergeFunction: wrapper_rewrite_begin"
-                 << " group=" << DispatcherCount << " count=" << Group.size();
+                 << " index=" << DispatchersBuilt << " count=" << Group.size();
 
     for (unsigned LocalIndex = 0; LocalIndex < Group.size(); ++LocalIndex) {
       Function *Target = Group[LocalIndex];
-      rewriteFunctionAsWrapper(*Target, *Merged, LocalIndex, GroupMaxArgs, &GroupSlotMetrics);
+      rewriteFunctionAsWrapper(*Target, *Merged, LocalIndex, DispatcherMaxArgs, &DispatcherSlotMetrics);
 
       logLine(Log) << "MergeFunction: wrapper_rewrite_done"
-                   << " group=" << DispatcherCount << " index=" << LocalIndex << " selector=" << LocalIndex << " func=" << Target->getName();
+                   << " index=" << DispatchersBuilt << " selector=" << LocalIndex << " func=" << Target->getName();
     }
 
-    logLine(Log) << "MergeFunction: dispatcher_group_end"
-                 << " group=" << DispatcherCount << " size=" << Group.size() << " dispatcher_cases=" << GroupDispatchCaseCount;
-    logLine(Log) << "MergeFunction: slot_abi_group_metrics"
-                 << " group=" << DispatcherCount << " wrapper_funcs=" << GroupSlotMetrics.WrapperFunctionsRewritten << " wrapper_arg_slots=" << GroupSlotMetrics.WrapperArgSlots
-                 << " wrapper_ret_slots=" << GroupSlotMetrics.WrapperRetSlots << " wrapper_padding_slots=" << GroupSlotMetrics.WrapperPaddingSlots
-                 << " internal_calls=" << GroupSlotMetrics.InternalCallsRewritten << " internal_arg_slots=" << GroupSlotMetrics.InternalCallArgSlots
-                 << " internal_ret_slots=" << GroupSlotMetrics.InternalCallRetSlots << " internal_padding_slots=" << GroupSlotMetrics.InternalCallPaddingSlots;
-    TotalSlotMetrics.merge(GroupSlotMetrics);
+    logLine(Log) << "MergeFunction: dispatcher_end"
+                 << " index=" << DispatchersBuilt << " size=" << Group.size() << " dispatcher_cases=" << DispatchCaseCount;
+    logLine(Log) << "MergeFunction: slot_abi_metrics"
+                 << " index=" << DispatchersBuilt << " wrapper_funcs=" << DispatcherSlotMetrics.WrapperFunctionsRewritten
+                 << " wrapper_arg_slots=" << DispatcherSlotMetrics.WrapperArgSlots << " wrapper_ret_slots=" << DispatcherSlotMetrics.WrapperRetSlots
+                 << " wrapper_padding_slots=" << DispatcherSlotMetrics.WrapperPaddingSlots << " internal_calls=" << DispatcherSlotMetrics.InternalCallsRewritten
+                 << " internal_arg_slots=" << DispatcherSlotMetrics.InternalCallArgSlots << " internal_ret_slots=" << DispatcherSlotMetrics.InternalCallRetSlots
+                 << " internal_padding_slots=" << DispatcherSlotMetrics.InternalCallPaddingSlots;
+
+    TotalSlotMetrics.merge(DispatcherSlotMetrics);
+    TotalDispatchCaseCount += DispatchCaseCount;
+    ++DispatchersBuilt;
   }
 
-  logLine(Log) << "MergeFunction: dispatchers=" << DispatcherCount << " config_path=" << ConfigState.Path << " config_loaded=" << (ConfigState.LoadedFromDisk ? "1" : "0") << " functions_rewritten=" << Candidates.size() << " whitelist_count=" << Whitelist.size() << " blacklist_count=" << Blacklist.size() << " merge_all=" << (MergeAll ? "1" : "0") << " use_annotations=" << (UseAnnotations ? "1" : "0") << " split_before_merge=" << (Cfg.SplitBeforeMerge ? "on" : "off") << " max_functions=" << Cfg.MaxFunctions << " max_functions_effective=" << MaxFunctionsPerDispatcher << " split_count=" << SplitCounter << " deep_canonicalize=" << (Cfg.CanonicalizeDispatcher ? "on" : "off") << " instcombine_policy=fixed_off" << " flatten_dispatcher=" << (Cfg.FlattenDispatcher ? "on" : "off") << " shape_dedup_all=" << (Cfg.ShapeDedupAll ? "on" : "off") << " dispatcher_cases=" << TotalDispatchCaseCount;
+  logLine(Log) << "MergeFunction: dispatchers=" << DispatchersBuilt
+               << " config_path=" << ConfigState.Path << " config_loaded=" << (ConfigState.LoadedFromDisk ? "1" : "0") << " functions_rewritten=" << Candidates.size() << " whitelist_count=" << Whitelist.size() << " blacklist_count=" << Blacklist.size() << " merge_all=" << (MergeAll ? "1" : "0") << " use_annotations=" << (UseAnnotations ? "1" : "0") << " min_functions=" << MinFunctions << " max_functions=" << MaxFunctions << " split_before_merge=" << (Cfg.SplitBeforeMerge ? "on" : "off") << " split_count=" << SplitCounter << " deep_canonicalize=" << (Cfg.CanonicalizeDispatcher ? "on" : "off") << " instcombine_policy=fixed_off" << " flatten_dispatcher=" << (Cfg.FlattenDispatcher ? "on" : "off") << " shape_dedup_all=" << (Cfg.ShapeDedupAll ? "on" : "off") << " dispatcher_cases=" << TotalDispatchCaseCount;
   logLine(Log) << "MergeFunction: slot_abi_total_metrics"
                << " wrapper_funcs=" << TotalSlotMetrics.WrapperFunctionsRewritten << " wrapper_arg_slots=" << TotalSlotMetrics.WrapperArgSlots
                << " wrapper_ret_slots=" << TotalSlotMetrics.WrapperRetSlots << " wrapper_padding_slots=" << TotalSlotMetrics.WrapperPaddingSlots

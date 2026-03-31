@@ -31,25 +31,17 @@ using namespace llvm;
 namespace ollmerge {
 namespace {
 
-Value *tryReuseDispatcherArgSlot(Value *Arg, Type *ExpectedType, PointerType *I8PtrTy, IRBuilder<> &B) {
-  LoadInst *LI = dyn_cast<LoadInst>(Arg);
-  if (LI == nullptr || LI->getType() != ExpectedType) {
-    return nullptr;
-  }
-  if (LI->isVolatile() || LI->isAtomic()) {
-    return nullptr;
-  }
-
-  Value *LoadPtr = LI->getPointerOperand();
+Value *extractDispatcherArgSlot(const LoadInst &LI, PointerType *I8PtrTy, IRBuilder<> &B) {
+  const Value *LoadPtr = LI.getPointerOperand();
   if (LoadPtr == nullptr) {
     return nullptr;
   }
 
   if (LoadPtr->getType() == I8PtrTy) {
-    return LoadPtr;
+    return const_cast<Value *>(LoadPtr);
   }
   if (LoadPtr->getType()->isPointerTy()) {
-    return B.CreateBitCast(LoadPtr, I8PtrTy);
+    return B.CreateBitCast(const_cast<Value *>(LoadPtr), I8PtrTy);
   }
 
   Value *Slot = nullptr;
@@ -65,6 +57,34 @@ Value *tryReuseDispatcherArgSlot(Value *Arg, Type *ExpectedType, PointerType *I8
     return Slot;
   }
   return nullptr;
+}
+
+bool hasMemoryWriteBetween(const Instruction &Start, const Instruction &End) {
+  if (Start.getParent() != End.getParent() || !Start.comesBefore(&End)) {
+    return true;
+  }
+
+  for (const Instruction *I = Start.getNextNode(); I != nullptr && I != &End; I = I->getNextNode()) {
+    if (I->mayWriteToMemory()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+Value *tryReuseDispatcherArgSlot(Value *Arg, Type *ExpectedType, PointerType *I8PtrTy, CallBase &CB, IRBuilder<> &B) {
+  LoadInst *LI = dyn_cast<LoadInst>(Arg);
+  if (LI == nullptr || LI->getType() != ExpectedType) {
+    return nullptr;
+  }
+  if (LI->isVolatile() || LI->isAtomic()) {
+    return nullptr;
+  }
+  if (hasMemoryWriteBetween(*LI, CB)) {
+    return nullptr;
+  }
+  return extractDispatcherArgSlot(*LI, I8PtrTy, B);
 }
 
 void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetBB, Value *RetSlotI8) {
@@ -94,6 +114,9 @@ void remapAndFixReturns(Function &Src, ValueToValueMapTy &VMap, BasicBlock *RetB
 
 void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Group, unsigned MaxArgs, SlotABIMetrics *Metrics = nullptr, raw_ostream *Log = nullptr) {
   DenseMap<const Function *, unsigned> SelectorByFunction;
+  // Internal dispatch calls are synchronous, so one reusable slot per return
+  // type is enough for the whole merged function.
+  DenseMap<Type *, AllocaInst *> ReturnSlotByType;
   for (unsigned I = 0; I < Group.size(); ++I) {
     SelectorByFunction[Group[I]] = I;
   }
@@ -128,15 +151,21 @@ void rewriteInternalCallsToDispatcher(Function &Merged, ArrayRef<Function *> Gro
       if (CI->getType()->isVoidTy()) {
         PackedArgs.push_back(ConstantPointerNull::get(I8PtrTy));
       } else {
-        RetSlot = createEntryAlloca(Merged, CI->getType(), "dispatch.ret.slot");
+        DenseMap<Type *, AllocaInst *>::iterator RetIt = ReturnSlotByType.find(CI->getType());
+        if (RetIt == ReturnSlotByType.end()) {
+          RetSlot = createEntryAlloca(Merged, CI->getType(), "dispatch.ret.slot");
+          ReturnSlotByType[CI->getType()] = RetSlot;
+          ++RetSlotCount;
+        } else {
+          RetSlot = RetIt->second;
+        }
         PackedArgs.push_back(B.CreateBitCast(RetSlot, I8PtrTy));
-        ++RetSlotCount;
       }
 
       unsigned PackedCount = 0;
       for (unsigned ArgNo = 0; ArgNo < CI->arg_size(); ++ArgNo) {
         Value *Arg = CI->getArgOperand(ArgNo);
-        Value *ReusableSlot = tryReuseDispatcherArgSlot(Arg, CI->getFunctionType()->getParamType(ArgNo), I8PtrTy, B);
+        Value *ReusableSlot = tryReuseDispatcherArgSlot(Arg, CI->getFunctionType()->getParamType(ArgNo), I8PtrTy, *CI, B);
         if (ReusableSlot != nullptr) {
           PackedArgs.push_back(ReusableSlot);
           ++PackedCount;

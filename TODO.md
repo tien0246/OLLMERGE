@@ -1,330 +1,214 @@
 # OLLMERGE TODO
 
-## Scope
+This TODO was rewritten after a full read-through of:
 
-This analysis is based on the current code in:
-
-- `src/passes/MergeFunction/*`
 - `src/Core/*`
-- `scripts/build*.sh`, `scripts/test*.sh`
-- `docs/*`
+- `src/passes/MergeFunction/*`
+- `include/OLLMERGE/*`
+- `scripts/*`
+- `CMakeLists.txt`, `README.md`, `docs/*`
+- test harness layout in `test/linux/*` and `test/android/*`
 
-Goals of this file:
-
-1. Separate hard safety constraints that should stay in place.
-2. Separate constraints that can be gradually expanded.
-3. Provide a phased roadmap with clear done criteria.
-
----
-
-## 1) Safety-Critical Constraints (should remain)
-
-### 1.1 Exclude EH paths and special CFG constructs
-
-Current status:
-
-- `isUnsupportedFunction` excludes `personality`, EH pads, and EH instructions.
-- `isEHInstruction` includes `landingpad`, `catch*`, `cleanup*`, `resume`, `invoke`, `callbr`.
-
-Files:
-
-- `src/passes/MergeFunction/MergeFunctionUtils.cpp`
-- `src/Core/IRUtils.cpp`
-
-Why this should stay:
-
-- Merge/wrapper/flatten currently does not model unwind semantics.
-- Enabling this too early can introduce hard-to-debug runtime correctness issues.
+Goal: keep this file aligned with **actual current code**, not historical plan text.
 
 ---
 
-### 1.2 Exclude `musttail`
+## 1) Implemented Baseline (already in code)
 
-Current status:
-
-- `isUnsupportedFunction` rejects when it sees `CallInst::isMustTailCall()`.
-
-File:
-
-- `src/passes/MergeFunction/MergeFunctionUtils.cpp`
-
-Why this should stay:
-
-- `musttail` requires strict ABI and tail-frame guarantees.
-- Current dispatcher/wrapper flow does not guarantee these constraints.
+- [x] Deterministic candidate selection with blacklist > whitelist > annotation > all-functions policy.
+- [x] Safety gates for EH (`personality`, EH pad/instructions), `musttail`, token returns, and non-sized/special IR types.
+- [x] Vararg support in fixed **simple-safety subset** (`vararg_complex` still rejected).
+- [x] Internal direct-call rewrite to merged dispatcher + wrapper fallback behavior for non-direct/escaped patterns.
+- [x] Flatten pipeline with PHI/reg demotion, state-machine rewrite, and strict grouped-shape validation.
+- [x] Per-run observability metrics:
+  - skip reason counters
+  - slot-ABI counters (wrapper/internal arg/ret/padding slots)
+  - flatten dedup stats
+- [x] Large Linux case matrix + Android smoke flow.
 
 ---
 
-### 1.3 Exclude non-sized/non-regular IR types
+## 2) Non-Negotiable Safety Boundaries (keep by default)
 
-Current status:
+These are intentional correctness-first constraints and should stay default-on:
 
-- Signature checker only accepts `isSized()`.
-- Explicitly rejects `void/token/label/metadata/x86_amx` in type checks.
-
-File:
-
-- `src/passes/MergeFunction/MergeFunctionUtils.cpp`
-
-Why this should stay:
-
-- Slot ABI (`i8*`) is only safe with typed loads/stores for well-sized types.
-
----
-
-### 1.4 Keep strict dedup safety gates
-
-Current status:
-
-- Dedup rejects many risky instruction/call patterns: EH, alloca, phi, inline asm, convergent, returns_twice, token intrinsics.
-
-Files:
-
-- `src/passes/MergeFunction/MergeFunctionFlattenValidation.cpp`
-- `src/passes/MergeFunction/MergeFunctionFlattenDedup.cpp`
-
-Why this should stay:
-
-- Current target is correctness-first behavior.
-- "More merging" must not come at the cost of semantic breakage.
-
----
-
-## 2) Constraints That Can Be Expanded Later
-
-### 2.1 Vararg is not supported
-
-Current status:
-
-- Directly rejected by `F.isVarArg()`.
-
-File:
-
-- `src/passes/MergeFunction/MergeFunctionUtils.cpp`
-
-Impact:
-
-- Common C variadic patterns (`printf`-style wrappers) cannot be merged.
-
-Expansion options:
-
-- Add dedicated ABI marshalling for variadic calls.
-- Or support a constrained subset behind a feature flag.
-
----
-
-### 2.2 Function-pointer escape / indirect call not supported
-
-Current status:
-
-- `hasOnlyDirectCalleeUses` requires direct-callee usage chain.
-- `rewriteInternalCallsToDispatcher` rewrites only `CallInst` with `getCalledFunction()!=nullptr`.
-
-Files:
-
-- `src/passes/MergeFunction/MergeFunctionUtils.cpp`
-- `src/passes/MergeFunction/MergeFunctionDispatcher.cpp`
-
-Impact:
-
-- Callback/table-dispatch code lowers merge coverage.
-
-Expansion options:
-
-- Add safe use-chain classification.
-- Add trampoline or guarded callsite patching.
-
----
-
-### 2.3 Runtime overhead from slot ABI
-
-Current status:
-
-- Wrapper/internal-call path allocates and stores each argument.
-- Return value goes through return slot.
-- Calls are padded to `GroupMaxArgs` with `nullptr`.
-
-File:
-
-- `src/passes/MergeFunction/MergeFunctionDispatcher.cpp`
-
-Impact:
-
-- Increased instruction count and optimization pressure.
-
-Expansion options:
-
-- Add fast path for common small scalar signatures.
-- Group by signature shape to reduce padding overhead.
-
----
-
-### 2.4 Conservative canonicalization
-
-Current status:
-
-- Only `EarlyCSE` + optional `InstCombine` with threshold.
-- Post-flatten canonicalization is intentionally skipped for stability.
-
-Files:
-
-- `src/passes/MergeFunction/MergeFunctionDispatcher.cpp`
-- `src/passes/MergeFunction/MergeFunction.cpp`
-
-Impact:
-
-- Some large merged IR may remain bloated.
-
-Expansion options:
-
-- Add post-flatten profile-based canonicalization (`safe/balanced/aggressive`).
-
----
-
-### 2.5 Linux tests no longer run baseline binary
-
-Current status:
-
-- `scripts/test.sh` runs only obfuscated binary and compares to `expected.out`.
-- Baseline compile/run is removed from test flow.
-
-Files:
-
-- `scripts/test.sh`
-- `test/linux/check_lib.sh`
-
-Impact:
-
-- If `expected.out` is wrong, tests can still pass against wrong golden output.
-
-Expansion options:
-
-- Add separate CI gate for golden drift detection.
-
----
-
-### 2.6 Android toolchain warning noise
-
-Current status:
-
-- Android tests still use CMake `3.10.2`.
-- "old CMake" warnings are frequent.
-- NDK metadata emits `riscv64` invalid ABI warnings.
-
-Files:
-
-- `scripts/build_android.sh`
-- `scripts/test_android.sh`
-
-Impact:
-
-- Build logs are noisy and harder to inspect for real failures.
-
-Expansion options:
-
-- Upgrade CMake version in Android template flow.
-- Filter known-benign warnings in test logs.
-
----
-
-## 3) Technical Debt / Maintainability
-
-### 3.1 Flatten rewrite logic is large and tightly coupled
-
-Current status:
-
-- `MergeFunctionFlattenRewrite.cpp` contains local dispatch setup, route planning, and operand portability checks in one large flow.
-
-File:
-
-- `src/passes/MergeFunction/MergeFunctionFlattenRewrite.cpp`
-
-Impact:
-
-- Harder unit-testing and slower code review for small fixes.
-
-Expansion options:
-
-- Split helpers into three layers:
-  - route planning
-  - state rewrite
-  - operand remap
-
----
-
-### 3.2 Small utility duplication remains
-
-Current status:
-
-- Payload filtering patterns are repeated across flatten/dedup/validation modules.
-
-Files:
-
-- `src/passes/MergeFunction/MergeFunctionFlattenUtils.cpp`
-- `src/passes/MergeFunction/MergeFunctionFlattenValidation.cpp`
-- `src/passes/MergeFunction/MergeFunctionFlattenDedup.cpp`
-
-Expansion options:
-
-- Reduce duplication via shared helpers, only where readability is preserved.
-
----
-
-## 4) Execution Roadmap (proposed)
-
-### Phase A - Hardening and observability (high priority)
-
-- [x] Add detailed skip-reason metrics (counter per gate).
-- [x] Add slot-ABI overhead metrics (arg slots / ret slots per function).
-- [x] Add stress tests for typed args/returns (struct, array, vector, long double).
+- [ ] Keep EH/unwind/musttail exclusion in `getUnsupportedFunctionReason`.
+- [ ] Keep strict grouped-shape dedup rejection for risky instruction/call classes.
+- [ ] Keep exclusion of token/metadata/label/x86_amx/non-sized ABI values.
 
 Done when:
 
-- Linux suite passes 100%.
-- Android smoke tests pass.
-- Logs provide enough metrics for before/after comparison.
+- No change weakens these gates without dedicated opt-in config and dedicated regression tests.
 
 ---
 
-### Phase B - ABI runtime overhead optimization
+## 3) P0: Build/Test Reliability and Portability
 
-- [x] Reduce unnecessary alloca/store/load in wrapper/internal-call paths.
-- [x] Evaluate grouping by signature shape to reduce `GroupMaxArgs` padding.
-- [x] Re-benchmark compile time and output/runtime size.
+### 3.1 Toolchain flag portability for basic-block sections
+
+Current risk:
+
+- `scripts/test.sh` and `scripts/bench_linux.sh` hardcode `-fbasic-block-sections=all`.
+- Some LLVM/Clang 19 builds reject `all` but accept `labels`.
+
+Tasks:
+
+- [ ] Add compiler capability probe in scripts (`all` -> fallback `labels`).
+- [ ] Surface selected mode in logs for reproducibility.
+- [ ] Update README/docs examples to mention compatibility behavior.
+
+### 3.2 Reduce hardcoded path assumptions
+
+Current risk:
+
+- Scripts and CTest commands assume `/ollmerge` and `/usr/bin/clang-19`.
+
+Tasks:
+
+- [ ] Add env overrides (`OLLMERGE_ROOT`, `CLANG_BIN`, `CLANGXX_BIN`, `LLVM_PREFIX`, etc.).
+- [ ] Keep container defaults but make host usage first-class.
+- [ ] Update docs with host + Docker path examples.
+
+### 3.3 CTest/script coupling cleanup
+
+Current risk:
+
+- CTest entries invoke `/ollmerge/scripts/...` directly.
+
+Tasks:
+
+- [ ] Generate tests from `${CMAKE_SOURCE_DIR}` path instead of hardcoded absolute path.
+- [ ] Keep Docker workflow intact while enabling portable CTest invocation.
 
 Done when:
 
-- No test regressions.
-- Measurable instruction-count/size reduction on representative cases.
+- Linux suite can run both in container and host without path edits.
 
 ---
 
-### Phase C - Controlled feature expansion
+## 4) P1: Verification Quality
 
-- [x] Add simple-safety vararg support as fixed policy (no runtime mode switch).
-- [x] Add function-pointer escape support with wrapper fallback policy.
+### 4.1 Differential correctness mode for Linux test runner
+
+Current state:
+
+- `scripts/test.sh` validates obfuscated output against `expected.out`.
+- No baseline binary run in the same flow.
+
+Tasks:
+
+- [ ] Add optional differential mode (`baseline vs obf`) in `scripts/test.sh`.
+- [ ] Keep fast default mode, but enforce differential mode in CI/nightly.
+
+### 4.2 Flatten correctness stress expansion
+
+Tasks:
+
+- [ ] Add focused regressions for grouped instruction rewrite edge cases:
+  - operand portability and dominance
+  - mixed local/entry dependencies
+  - route/state mismatch rejection paths
+- [ ] Add IR verifier checkpoints around heavy transform stages in debug test mode.
 
 Done when:
 
-- Dedicated test cases exist for supported behaviors.
-- Default configuration preserves current safety behavior.
+- Rewrites that currently return `false` in edge paths have explicit regression coverage.
 
 ---
 
-### Phase D - Canonicalization profiles
+## 5) P2: Performance Roadmap
 
-- [x] Add `safe|balanced|aggressive` profile for post-flatten canonicalization.
-- [x] Replace binary InstCombine behavior with budget-based policy.
+### 5.1 Slot ABI overhead reduction
+
+Current state:
+
+- Reuse exists for some internal-call arg slots.
+- Wrappers still allocate/store/load per argument.
+
+Tasks:
+
+- [ ] Add signature-shape buckets to minimize padding (`GroupMaxArgs`) when grouping.
+- [ ] Add scalar fast-path for common signatures to reduce slot churn.
+- [ ] Extend slot reuse patterns where memory-safety permits.
+
+### 5.2 Canonicalization policy is still fixed/minimal
+
+Current state:
+
+- `canonicalizeMergedDispatcher` runs EarlyCSE only.
+- InstCombine is explicitly logged as `policy=fixed_off`.
+- Post-flatten canonicalization is skipped.
+
+Tasks:
+
+- [ ] Either implement real canonicalization profiles or remove profile-like naming from docs/tests.
+- [ ] If re-enabled, gate by explicit budget and per-case regression checks.
 
 Done when:
 
-- Safe profile is default and stable.
-- Aggressive profile is clearly marked and separately test-gated.
+- Canonicalization behavior in code, config fields, test naming, and docs are consistent.
 
 ---
 
-## 5) Immediate Next Tasks (quick wins)
+## 6) P3: Feature Expansion (Opt-In)
 
-- [x] Add optional `expected.out` validation tooling to prevent golden drift.
-- [x] Clean Android logs by marking known-benign warnings.
-- [x] Ensure technical docs are fully aligned with slot ABI and safety gates.
+### 6.1 Broaden vararg support beyond simple-safety subset
+
+Tasks:
+
+- [ ] Add explicit marshalling design for variadic forwarding (or formally document unsupported classes).
+- [ ] Add targeted tests for each newly allowed vararg pattern.
+
+### 6.2 Improve indirect-call/fn-pointer merge coverage
+
+Current state:
+
+- Direct internal calls are rewritten.
+- Escape/indirect patterns rely on wrapper behavior and reduce merge coverage.
+
+Tasks:
+
+- [ ] Investigate guarded trampoline/callsite patching for safe subsets.
+- [ ] Add metrics to quantify fallback frequency and lost coverage.
+
+---
+
+## 7) Maintainability Debt
+
+### 7.1 Split `MergeFunctionFlattenRewrite.cpp`
+
+Tasks:
+
+- [ ] Extract route planning, validation, and emission into separate translation units.
+- [ ] Keep behavior identical with golden IR/log regression before refactor.
+
+### 7.2 Remove repeated payload/safety classification logic
+
+Tasks:
+
+- [ ] Centralize shared classification helpers used by:
+  - `MergeFunctionFlattenUtils.cpp`
+  - `MergeFunctionFlattenValidation.cpp`
+  - `MergeFunctionFlattenDedup.cpp`
+
+Done when:
+
+- One source of truth for payload/safety categorization exists without readability loss.
+
+---
+
+## 8) Documentation Alignment Tasks
+
+- [ ] Keep `TODO.md`, `README.md`, and `docs/TECHNICAL.md` consistent with code reality (especially vararg, indirect-call behavior, and canonicalization policy).
+- [ ] Ensure test-case naming reflects implemented behavior (avoid profile names that imply unsupported config knobs).
+- [ ] Document static config load semantics (`getPluginOptionsState()` is process-static).
+
+---
+
+## 9) Suggested Execution Order
+
+1. P0 portability/reliability fixes.
+2. P1 verification upgrades.
+3. P2 performance work.
+4. P3 feature expansion.
+5. Maintainability refactors after coverage hardening.

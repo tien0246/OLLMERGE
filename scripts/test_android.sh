@@ -40,8 +40,7 @@ if [[ -z "${CASE_NAME}" ]]; then
     -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19/lib/cmake/llvm \
     -DOLLMERGE_TEST_ENABLE_LINUX=OFF \
     -DOLLMERGE_TEST_ENABLE_ANDROID=ON
-
-  ctest --test-dir "${CTEST_DIR}" --output-on-failure -L android
+  ctest --test-dir "${CTEST_DIR}" --output-on-failure -R '^android_full_suite$'
   echo "[OK] android_cases=all"
   exit 0
 fi
@@ -76,12 +75,17 @@ if [[ ! -d "${TEMPLATE_ROOT}" ]]; then
   exit 1
 fi
 
-if [[ -n "${CASE_NAME}" && ! -d "${CASES_ROOT}/${CASE_NAME}" ]]; then
+if [[ -n "${CASE_NAME}" && "${CASE_NAME}" != "__all_cases" && ! -d "${CASES_ROOT}/${CASE_NAME}" ]]; then
   echo "[FAIL] missing case: ${CASES_ROOT}/${CASE_NAME}" >&2
   exit 1
 fi
 
-if [[ -n "${CASE_NAME}" ]]; then
+if [[ "${CASE_NAME}" == "__all_cases" ]]; then
+  mkdir -p "${GEN_ROOT}" "${OUT_ROOT}"
+  find "${GEN_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  find "${OUT_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  case_dirs=("${CASES_ROOT}"/*)
+elif [[ -n "${CASE_NAME}" ]]; then
   case_dirs=("${CASES_ROOT}/${CASE_NAME}")
 else
   case_dirs=("${CASES_ROOT}"/*)
@@ -164,7 +168,9 @@ for case_dir in "${case_dirs[@]}"; do
   echo "[PASS] ${case_name}"
 done
 
-if [[ -n "${CASE_NAME}" ]]; then
+if [[ "${CASE_NAME}" == "__all_cases" ]]; then
+  echo "[OK] android_cases=all"
+elif [[ -n "${CASE_NAME}" ]]; then
   echo "[OK] android_case=${CASE_NAME}"
 else
   echo "[OK] android_cases=all"

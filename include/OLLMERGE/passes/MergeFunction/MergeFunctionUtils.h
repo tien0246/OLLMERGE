@@ -67,8 +67,6 @@ SignatureSupportReason getSignatureSupportReason(const llvm::Function &F, const 
 
 bool hasSupportedSignature(const llvm::Function &F, const llvm::DataLayout &DL);
 
-std::string getFunctionSignatureShapeKey(const llvm::Function &F);
-
 llvm::AllocaInst *createEntryAlloca(llvm::Function &F, llvm::Type *Ty, llvm::StringRef Name);
 
 void storeValueToI8Slot(llvm::Value *V, llvm::Value *SlotI8, llvm::IRBuilder<> &B);

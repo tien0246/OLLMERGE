@@ -34,7 +34,8 @@ struct SlotABIMetrics {
 
 bool explodeToOneInstructionBlocks(llvm::Function &F, std::size_t &SplitCounter, llvm::raw_ostream *Log = nullptr);
 
-llvm::Function *buildMergedDispatcher(llvm::Module &M, llvm::ArrayRef<llvm::Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex, SlotABIMetrics *Metrics = nullptr,
+llvm::Function *buildMergedDispatcher(llvm::Module &M, llvm::ArrayRef<llvm::Function *> Group, unsigned MaxArgs, unsigned DispatcherIndex,
+                                      SlotABIMetrics *Metrics = nullptr,
                                       llvm::raw_ostream *Log = nullptr);
 
 void rewriteFunctionAsWrapper(llvm::Function &F, llvm::Function &Merged, unsigned SelectorIndex, unsigned MaxArgs, SlotABIMetrics *Metrics = nullptr);

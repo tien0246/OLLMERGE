@@ -1,8 +1,10 @@
 #include "OLLMERGE/passes/MergeFunction/MergeFunctionFlattenUtils.h"
 
 #include "OLLMERGE/Core/IRUtils.h"
+#include "OLLMERGE/passes/MergeFunction/MergeFunctionUtils.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -27,6 +29,27 @@ unsigned getInstructionOrdinalInBlock(const Instruction &Target) {
       return Ordinal;
     }
     ++Ordinal;
+  }
+  return Ordinal;
+}
+
+unsigned getInstructionOrdinalInFunction(const Instruction &Target) {
+  const Function *Parent = Target.getFunction();
+  if (Parent == nullptr) {
+    return 0;
+  }
+
+  unsigned Ordinal = 0;
+  for (const BasicBlock &BB : *Parent) {
+    for (const Instruction &I : BB) {
+      if (I.isDebugOrPseudoInst()) {
+        continue;
+      }
+      if (&I == &Target) {
+        return Ordinal;
+      }
+      ++Ordinal;
+    }
   }
   return Ordinal;
 }
@@ -157,9 +180,7 @@ bool getStateForSuccessor(BasicBlock *Succ, DenseMap<BasicBlock *, ConstantInt *
 }
 
 AllocaInst *createLocalStateSlot(Function &F, Type *StateTy, const Twine &Name) {
-  BasicBlock &Entry = F.getEntryBlock();
-  BasicBlock::iterator InsertPt = Entry.getFirstInsertionPt();
-  return new AllocaInst(StateTy, 0, Name, &*InsertPt);
+  return createEntryAlloca(F, StateTy, Name.str());
 }
 
 std::string buildInstructionIdentityKey(const Instruction &I) {
@@ -205,13 +226,26 @@ std::string buildInstructionIdentityKey(const Instruction &I) {
         OpInst->getType()->print(OS);
         continue;
       }
+
+      if (ParentFunc != nullptr) {
+        OS << "inst%" << getInstructionOrdinalInFunction(*OpInst) << ":";
+        OpInst->getType()->print(OS);
+        continue;
+      }
+    }
+
+    if (const InlineAsm *IA = dyn_cast<InlineAsm>(Op)) {
+      OS << "inlineasm:";
+      OS << IA->getAsmString() << ":";
+      OS << IA->getConstraintString();
+      continue;
     }
 
     if (const Function *Fn = I.getFunction(); Fn != nullptr && Op->getType() != nullptr && Op->hasName()) {
       OS << "named@" << Fn->getName() << "::" << Op->getName() << ":";
       Op->getType()->print(OS);
     } else {
-      OS << "v@" << static_cast<const void *>(Op) << ":";
+      OS << "kind#" << static_cast<unsigned>(Op->getValueID()) << ":";
       Op->getType()->print(OS);
     }
   }
